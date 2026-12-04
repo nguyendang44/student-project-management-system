@@ -1,0 +1,119 @@
+using System.Security.Claims;
+using System.Data.Common;
+using System.Xml;
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.EntityFrameworkCore;
+using StudentProjects.Api.Services;
+using StudentProjects.Infrastructure.Persistence;
+
+namespace StudentProjects.Api.Endpoints;
+
+public static class WeeklyReportsEndpoints
+{
+    public static void MapWeeklyReportsEndpoints(this IEndpointRouteBuilder app)
+    {
+        var api = app.MapGroup("/api/v1/v11").RequireAuthorization(p => p.RequireRole("Student", "Lecturer", "Admin"));
+        api.MapGet("/projects/{projectId:guid}/weekly-reports", List);
+        api.MapPost("/projects/{projectId:guid}/weekly-reports", Submit)
+            .RequireAuthorization(p => p.RequireRole("Student"));
+        api.MapGet("/weekly-reports/{id:guid}/file", Download);
+    }
+
+    private static async Task<IResult> List(Guid projectId, ClaimsPrincipal user,
+        StudentProjectsDbContext db, WeeklyReportsDbContext weekly, CancellationToken ct)
+    {
+        var project = await db.Projects.AsNoTracking().FirstOrDefaultAsync(x => x.Id == projectId, ct);
+        if (project is null) return Results.NotFound();
+        if (!WeeklyReportRules.CanRead(project, user)) return Results.Forbid();
+        var query = weekly.Reports.AsNoTracking().Where(x => x.ProjectId == projectId);
+        var total = await query.CountAsync(ct);
+        // Never load file bytes into a report-history response.
+        var items = await query.OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id).Take(100)
+            .Select(x => new { x.Id, x.ProjectId, x.StudentUserId, x.GitProgressRunId, x.Title,
+                x.WeekStart, x.WeekEnd, x.Summary, x.FileName, x.FileSize, x.CreatedAt }).ToListAsync(ct);
+        var ids = items.Select(i => i.Id).ToArray();
+        var latest = new Dictionary<Guid, WordComparisonHistory>();
+        try {
+            var rows = await weekly.Comparisons.AsNoTracking().Where(c => c.WeeklyReportId != null && ids.Contains(c.WeeklyReportId.Value))
+                .OrderByDescending(c => c.CompletedAt).ThenByDescending(c => c.Id)
+                .Select(c => new WordComparisonHistory { Id = c.Id, WeeklyReportId = c.WeeklyReportId, Score = c.Score, CompletedAt = c.CompletedAt }).ToListAsync(ct);
+            latest = rows.GroupBy(c => c.WeeklyReportId!.Value).ToDictionary(g => g.Key, g => g.First());
+        } catch (DbException) { /* Existing uploads stay accessible before the additive history schema is applied. */ }
+        return Results.Ok(new { total, items = items.Select(i => new {
+            i.Id, i.ProjectId, i.StudentUserId, i.GitProgressRunId, i.Title, i.WeekStart, i.WeekEnd, i.Summary, i.FileName, i.FileSize, i.CreatedAt,
+            lastComparisonId = latest.TryGetValue(i.Id, out var c) ? (Guid?)c.Id : null,
+            lastComparisonScore = latest.TryGetValue(i.Id, out var score) ? (decimal?)score.Score : null,
+            lastComparedAt = latest.TryGetValue(i.Id, out var date) ? (DateTimeOffset?)date.CompletedAt : null }) });
+    }
+
+    private static async Task<IResult> Submit(Guid projectId, HttpRequest request, ClaimsPrincipal user,
+        StudentProjectsDbContext db, WeeklyReportsDbContext weekly, CancellationToken ct)
+    {
+        var project = await db.Projects.AsNoTracking().FirstOrDefaultAsync(x => x.Id == projectId, ct);
+        if (project is null) return Results.NotFound();
+        if (!WeeklyReportRules.CanSubmit(project, user)) return Results.Forbid();
+        if (project.Status == StudentProjects.Domain.Enums.ProjectStatus.CANCELLED)
+            return Results.Conflict(new { message = "Không thể nộp báo cáo cho đồ án đã hủy." });
+        const int maxRequest = WeeklyReportRules.MaxFileBytes + 32 * 1024;
+        if (request.HttpContext.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit)
+            limit.MaxRequestBodySize = maxRequest;
+        if (request.ContentLength > maxRequest)
+            return Results.Json(new { message = "File Word tối đa 10 MB." }, statusCode: 413);
+        if (!request.HasFormContentType) return Results.BadRequest(new { message = "Hãy gửi thông tin tuần và một file Word .docx." });
+        try
+        {
+            var form = await request.ReadFormAsync(ct);
+            var title = form["title"].ToString().Trim();
+            var summary = form["summary"].ToString().Trim();
+            if (title.Length is 0 or > 200 || summary.Length > 4000)
+                throw new InvalidDataException("Tên báo cáo cần từ 1–200 ký tự; ghi chú tối đa 4.000 ký tự.");
+            var dates = WeeklyReportRules.Dates(form["weekStart"].ToString(), form["weekEnd"].ToString());
+            Guid? reportId = null;
+            var reportValue = form["gitProgressRunId"].ToString();
+            if (!string.IsNullOrEmpty(reportValue))
+            {
+                if (!Guid.TryParse(reportValue, out var parsed) || !await db.GitProgressRuns.AsNoTracking()
+                        .AnyAsync(x => x.Id == parsed && x.ProjectId == projectId && x.Status == "COMPLETED", ct))
+                    throw new InvalidDataException("Báo cáo Git đính kèm phải đã hoàn tất và thuộc đúng đồ án.");
+                reportId = parsed;
+            }
+            var file = form.Files.GetFile("file");
+            if (form.Files.Count != 1 || file is null) throw new InvalidDataException("Chọn đúng một file Word .docx.");
+            var bytes = await WeeklyReportRules.ReadWordAsync(file, ct);
+            var item = new WeeklyReport {
+                ProjectId = projectId, StudentUserId = WeeklyReportRules.Actor(user), GitProgressRunId = reportId,
+                Title = title, WeekStart = dates.Start, WeekEnd = dates.End, Summary = summary,
+                FileName = WeeklyReportRules.FileName(file.FileName), FileContent = bytes, FileSize = bytes.Length
+            };
+            weekly.Reports.Add(item);
+            await weekly.SaveChangesAsync(ct);
+            return Results.Created($"/api/v1/v11/weekly-reports/{item.Id}/file", new {
+                item.Id, item.ProjectId, item.StudentUserId, item.GitProgressRunId, item.Title,
+                item.WeekStart, item.WeekEnd, item.Summary, item.FileName, item.FileSize, item.CreatedAt
+            });
+        }
+        catch (Exception e) when (e is InvalidDataException or XmlException or ArgumentException)
+        {
+            return Results.BadRequest(new { message = e is InvalidDataException ? e.Message : "File Word hoặc thông tin báo cáo không hợp lệ." });
+        }
+        catch (BadHttpRequestException e) when (e.StatusCode == 413)
+        {
+            return Results.Json(new { message = "File Word tối đa 10 MB." }, statusCode: 413);
+        }
+    }
+
+    private static async Task<IResult> Download(Guid id, HttpContext http, ClaimsPrincipal user,
+        StudentProjectsDbContext db, WeeklyReportsDbContext weekly, CancellationToken ct)
+    {
+        var item = await weekly.Reports.AsNoTracking().Where(x => x.Id == id)
+            .Select(x => new { x.ProjectId, x.FileName }).FirstOrDefaultAsync(ct);
+        if (item is null) return Results.NotFound();
+        var project = await db.Projects.AsNoTracking().FirstOrDefaultAsync(x => x.Id == item.ProjectId, ct);
+        if (project is null) return Results.NotFound();
+        if (!WeeklyReportRules.CanRead(project, user)) return Results.Forbid();
+        var bytes = await weekly.Reports.AsNoTracking().Where(x => x.Id == id).Select(x => x.FileContent).SingleAsync(ct);
+        http.Response.Headers.CacheControl = "no-store";
+        http.Response.Headers.XContentTypeOptions = "nosniff";
+        return Results.File(bytes, WeeklyReportRules.ContentType, fileDownloadName: item.FileName);
+    }
+}

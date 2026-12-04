@@ -13,14 +13,25 @@ namespace StudentProjects.Api.Endpoints;
 public static class GitProgressV11Endpoints
 {
     public sealed record StartInput(string? BaseSha, string? HeadSha);
+    public sealed record WordClaimsInput(IReadOnlyList<WordReportLine>? Claims);
+    public sealed record WordFunctionsInput(IReadOnlyList<WordFunctionInput>? Functions, string? SelectionToken = null);
 
     public static void MapGitProgressV11Endpoints(this IEndpointRouteBuilder app)
     {
+        app.MapWordComparisonHistoryEndpoints();
         var api = app.MapGroup("/api/v1/v11").RequireAuthorization(p => p.RequireRole("Student", "Lecturer", "Admin"));
         api.MapPost("/repositories/{id:guid}/progress", Start).RequireRateLimiting("analysis-start");
         api.MapGet("/repositories/{id:guid}/progress", List);
         api.MapGet("/progress/{id:guid}", Get);
         api.MapDelete("/progress/{id:guid}", RemoveFailed);
+        api.MapPost("/progress/{id:guid}/word-preview", PreviewWord)
+            .RequireAuthorization(p => p.RequireRole("Lecturer")).RequireRateLimiting("word-comparison");
+        api.MapPost("/progress/{id:guid}/word-functions-comparison", CompareWordFunctions)
+            .RequireAuthorization(p => p.RequireRole("Lecturer")).RequireRateLimiting("word-comparison");
+        api.MapPost("/progress/{id:guid}/word-identify", IdentifyWord)
+            .RequireAuthorization(p => p.RequireRole("Lecturer")).RequireRateLimiting("word-comparison");
+        api.MapPost("/progress/{id:guid}/word-claims-comparison", CompareWordClaims)
+            .RequireAuthorization(p => p.RequireRole("Lecturer")).RequireRateLimiting("word-comparison");
         api.MapPost("/progress/{id:guid}/word-comparison", CompareWord)
             .RequireAuthorization(p => p.RequireRole("Lecturer")).RequireRateLimiting("analysis-start");
     }
@@ -37,10 +48,10 @@ public static class GitProgressV11Endpoints
         const int maxRequest = GitProgressWordComparison.MaxFileBytes + 16 * 1024;
         if (request.HttpContext.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit)
             limit.MaxRequestBodySize = maxRequest;
-        if (request.ContentLength > maxRequest) return Results.BadRequest(new { message = "File Word tối đa 2 MB." });
+        if (request.ContentLength > maxRequest) return Results.BadRequest(new { message = "File Word tối đa 10 MB." });
         if (!request.HasFormContentType) return Results.BadRequest(new { message = "Hãy tải một file Word .docx." });
 
-        IReadOnlyList<WordReportLine> claims;
+        WordDocumentPreview document;
         try
         {
             var form = await request.ReadFormAsync(ct);
@@ -48,30 +59,176 @@ public static class GitProgressV11Endpoints
             if (form.Files.Count != 1 || file is null || file.Length <= 0 ||
                 file.Length > GitProgressWordComparison.MaxFileBytes ||
                 !Path.GetExtension(file.FileName).Equals(".docx", StringComparison.OrdinalIgnoreCase))
-                return Results.BadRequest(new { message = "Chọn một file Word .docx tối đa 2 MB." });
+                return Results.BadRequest(new { message = "Chọn một file Word .docx tối đa 10 MB." });
             await using var stream = file.OpenReadStream();
-            claims = GitProgressWordComparison.ReadClaims(stream);
+            document = GitProgressWordComparison.ReadDocument(stream);
         }
-        catch (InvalidDataException)
-        {
-            return Results.BadRequest(new { message = "Không đọc được nội dung Word. Dùng file .docx có văn bản, tối đa 20 công việc và 500 ký tự mỗi mục." });
-        }
+        catch (InvalidDataException ex) { return Results.BadRequest(new { message = ex.Message }); }
         catch (XmlException)
         {
             return Results.BadRequest(new { message = "File Word có nội dung XML không hợp lệ." });
         }
 
         IReadOnlyList<WordEvidence> evidence;
-        try { evidence = GitProgressWordComparison.ReadEvidence(run.EvidenceJson); }
+        try { evidence = GitProgressWordComparison.ReadEvidence(run.EvidenceJson, complete: true, source: run); }
         catch (InvalidDataException ex) { return Results.Conflict(new { message = ex.Message }); }
         if (evidence.Count == 0) return Results.Conflict(new { message = "Báo cáo Git chưa có mục công việc kèm dòng bằng chứng." });
-        try { return Results.Ok(await ai.CompareWordAsync(claims, evidence, ct)); }
+        try {
+            var recognized = await ai.RecognizeWordFunctionsAsync(document, ct);
+            var source = recognized.Document.Items.ToDictionary(i => i.Id);
+            var results = new List<WordComparisonRow>();
+            foreach (var f in recognized.Functions) {
+                var claims = f.SourceIds.Select(id => new WordReportLine(id, source[id].Text, source[id].Section, source[id].Location)).ToArray();
+                results.AddRange((await ai.CompareWordFunctionsAsync([new(f.Id, f.Title, claims)], evidence, ct)).Items);
+            }
+            return Results.Ok(GitProgressWordComparison.Score(results));
+        }
         catch (InvalidDataException ex) { return Results.Json(new { message = ex.Message }, statusCode: 502); }
         catch (Exception ex) when (!ct.IsCancellationRequested &&
             ex is HttpRequestException or JsonException or OperationCanceledException)
         {
             return Results.Json(new { message = "Ollama chưa trả được kết quả. Kiểm tra Ollama rồi thử lại." }, statusCode: 502);
         }
+    }
+
+    private static async Task<IResult> IdentifyWord(Guid id, HttpRequest request, ClaimsPrincipal user,
+        StudentProjectsDbContext db, AiGitProgressClient ai, WeeklyReportsDbContext weekly, IConfiguration config, CancellationToken ct)
+    {
+        var run = await db.GitProgressRuns.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (run is null) return Results.NotFound();
+        if (!await db.Projects.AnyAsync(p => p.Id == run.ProjectId && p.LecturerUserId == Actor(user), ct)) return Results.Forbid();
+        if (run.Status != "COMPLETED") return Results.Conflict(new { message = "Chọn báo cáo Git đã hoàn tất để đối chiếu Word." });
+        const int maxRequest = GitProgressWordComparison.MaxFileBytes + 16 * 1024;
+        if (request.HttpContext.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit) limit.MaxRequestBodySize = maxRequest;
+        if (request.ContentLength > maxRequest || !request.HasFormContentType)
+            return Results.BadRequest(new { message = "Chọn một file Word .docx tối đa 10 MB." });
+        WordDocumentPreview document; string fileName; string fileHash; Guid? weeklyId = null;
+        try
+        {
+            var form = await request.ReadFormAsync(ct); var file = form.Files.GetFile("file");
+            if (form.Files.Count != 1 || file is null || file.Length <= 0 || file.Length > GitProgressWordComparison.MaxFileBytes ||
+                !Path.GetExtension(file.FileName).Equals(".docx", StringComparison.OrdinalIgnoreCase))
+                return Results.BadRequest(new { message = "Chọn một file Word .docx tối đa 10 MB." });
+            var bytes = await WeeklyReportRules.ReadWordAsync(file, ct);
+            using var stream = new MemoryStream(bytes); document = GitProgressWordComparison.ReadDocument(stream);
+            fileName = WeeklyReportRules.FileName(file.FileName); fileHash = WordComparisonProofs.Hash(bytes);
+            var weeklyValue = form["weeklyReportId"].ToString();
+            if (!string.IsNullOrEmpty(weeklyValue)) {
+                if (!Guid.TryParse(weeklyValue, out var linked)) return Results.BadRequest(new { message = "Bản nộp Word không hợp lệ." });
+                var saved = await weekly.Reports.AsNoTracking().FirstOrDefaultAsync(w => w.Id == linked && w.ProjectId == run.ProjectId, ct);
+                if (saved is null || WordComparisonProofs.Hash(saved.FileContent) != fileHash)
+                    return Results.BadRequest(new { message = "File đối chiếu không khớp bản Word đã nộp." });
+                weeklyId = linked; fileName = saved.FileName;
+            }
+        }
+        catch (InvalidDataException e) { return Results.BadRequest(new { message = e.Message }); }
+        catch (XmlException) { return Results.BadRequest(new { message = "File Word có nội dung XML không hợp lệ." }); }
+        try {
+            var recognized = await ai.RecognizeWordFunctionsAsync(document, ct);
+            var now = DateTimeOffset.UtcNow; var comparisonId = Guid.NewGuid();
+            recognized = recognized with { ComparisonId = comparisonId };
+            var ticket = new WordSelectionTicket(comparisonId, run.ProjectId, run.Id, Actor(user), weeklyId,
+                fileName, fileHash, WordComparisonProofs.Hash(GitProgressDiagnostics.PublicEvidence(run.EvidenceJson)),
+                run.BaseSha, run.HeadSha, ai.Model, WordComparisonProofs.Rule, now, now.AddHours(24), recognized);
+            return Results.Ok(recognized with { SelectionToken = WordComparisonProofs.Sign(ticket, "selection", config) });
+        }
+        catch (InvalidDataException e) { return Results.Json(new { message = e.Message }, statusCode: 502); }
+        catch (Exception e) when (!ct.IsCancellationRequested && e is HttpRequestException or JsonException or OperationCanceledException)
+        { return Results.Json(new { message = "AI chưa đọc xong báo cáo Word. Kiểm tra Ollama rồi thử lại; chưa tính tỷ lệ mới." }, statusCode: 502); }
+    }
+
+    private static async Task<IResult> CompareWordFunctions(Guid id, HttpRequest request, ClaimsPrincipal user,
+        StudentProjectsDbContext db, AiGitProgressClient ai, IConfiguration config, CancellationToken ct)
+    {
+        var run = await db.GitProgressRuns.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (run is null) return Results.NotFound();
+        if (!await db.Projects.AnyAsync(p => p.Id == run.ProjectId && p.LecturerUserId == Actor(user), ct)) return Results.Forbid();
+        if (run.Status != "COMPLETED") return Results.Conflict(new { message = "Chọn báo cáo Git đã hoàn tất." });
+        const int maxRequest = 16 * 1024 * 1024;
+        if (request.HttpContext.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit) limit.MaxRequestBodySize = maxRequest;
+        if (request.ContentLength > maxRequest) return Results.BadRequest(new { message = "Nội dung chức năng vượt giới hạn." });
+        IReadOnlyList<WordFunctionInput> functions; WordSelectionTicket? ticket = null;
+        try {
+            var input = await request.ReadFromJsonAsync<WordFunctionsInput>(ct);
+            WordFunctionPolicy.ValidateInput(input?.Functions); functions = input!.Functions!;
+            if (!string.IsNullOrEmpty(input.SelectionToken)) {
+                ticket = WordComparisonProofs.Read<WordSelectionTicket>(input.SelectionToken, "selection", config);
+                WordComparisonProofs.Check(ticket, run.Id, Actor(user));
+                if (functions.Count != 1 || ticket.ProjectId != run.ProjectId || ticket.Model != ai.Model ||
+                    ticket.EvidenceHash != WordComparisonProofs.Hash(GitProgressDiagnostics.PublicEvidence(run.EvidenceJson))) throw WordComparisonProofs.Invalid();
+                var function = ticket.Selection.Functions.SingleOrDefault(f => f.Id == functions[0].Id) ?? throw WordComparisonProofs.Invalid();
+                var sources = ticket.Selection.Document.Items.ToDictionary(i => i.Id);
+                functions = [new(function.Id, function.Title, function.SourceIds.Select(id => new WordReportLine(id,
+                    sources[id].Text, sources[id].Section, sources[id].Location)).ToArray(), function.Kind)];
+            }
+        }
+        catch (Exception e) when (e is InvalidDataException or JsonException or NotSupportedException)
+        { return Results.BadRequest(new { message = "Danh sách chức năng Word không hợp lệ." }); }
+        try {
+            var evidence = GitProgressWordComparison.ReadEvidence(run.EvidenceJson, complete: true, source: run);
+            if (evidence.Count == 0) return Results.Conflict(new { message = "Báo cáo Git chưa có bằng chứng hợp lệ." });
+            var result = await ai.CompareWordFunctionsAsync(functions, evidence, ct);
+            if (ticket is null) return Results.Ok(result);
+            var receipt = new WordResultReceipt(ticket.Id, ticket.RunId, ticket.ActorId, ticket.FileHash,
+                ticket.Rule, ticket.ExpiresAt, result.Items.Single());
+            return Results.Ok(new { result.Score, result.Full, result.Partial, result.Missing, result.Items,
+                proof = WordComparisonProofs.Sign(receipt, "function", config) });
+        }
+        catch (InvalidDataException e) { return Results.Json(new { message = e.Message }, statusCode: 502); }
+        catch (Exception e) when (!ct.IsCancellationRequested && e is HttpRequestException or JsonException or OperationCanceledException)
+        { return Results.Json(new { message = "Ollama chưa đối chiếu xong chức năng. Chưa tính tỷ lệ mới." }, statusCode: 502); }
+    }
+
+    private static async Task<IResult> PreviewWord(Guid id, HttpRequest request, ClaimsPrincipal user,
+        StudentProjectsDbContext db, CancellationToken ct)
+    {
+        var run = await db.GitProgressRuns.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (run is null) return Results.NotFound();
+        if (!await db.Projects.AnyAsync(p => p.Id == run.ProjectId && p.LecturerUserId == Actor(user), ct)) return Results.Forbid();
+        if (run.Status != "COMPLETED") return Results.Conflict(new { message = "Chờ báo cáo Git hoàn tất rồi đối chiếu." });
+        const int maxRequest = GitProgressWordComparison.MaxFileBytes + 16 * 1024;
+        if (request.HttpContext.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit) limit.MaxRequestBodySize = maxRequest;
+        if (request.ContentLength > maxRequest || !request.HasFormContentType)
+            return Results.BadRequest(new { message = "Chọn một file Word .docx tối đa 10 MB." });
+        try
+        {
+            var form = await request.ReadFormAsync(ct);
+            var file = form.Files.GetFile("file");
+            if (form.Files.Count != 1 || file is null || file.Length <= 0 || file.Length > GitProgressWordComparison.MaxFileBytes ||
+                !Path.GetExtension(file.FileName).Equals(".docx", StringComparison.OrdinalIgnoreCase))
+                return Results.BadRequest(new { message = "Chọn một file Word .docx tối đa 10 MB." });
+            await using var input = file.OpenReadStream();
+            return Results.Ok(GitProgressWordComparison.ReadDocument(input));
+        }
+        catch (InvalidDataException ex) { return Results.BadRequest(new { message = ex.Message }); }
+        catch (XmlException) { return Results.BadRequest(new { message = "File Word có nội dung XML không hợp lệ." }); }
+    }
+
+    private static async Task<IResult> CompareWordClaims(Guid id, HttpRequest request, ClaimsPrincipal user,
+        StudentProjectsDbContext db, AiGitProgressClient ai, CancellationToken ct)
+    {
+        var run = await db.GitProgressRuns.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id, ct);
+        if (run is null) return Results.NotFound();
+        if (!await db.Projects.AnyAsync(p => p.Id == run.ProjectId && p.LecturerUserId == Actor(user), ct)) return Results.Forbid();
+        if (run.Status != "COMPLETED") return Results.Conflict(new { message = "Chờ báo cáo Git hoàn tất rồi đối chiếu." });
+        const int maxRequest = 48 * 1024;
+        if (request.HttpContext.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit) limit.MaxRequestBodySize = maxRequest;
+        if (request.ContentLength > maxRequest) return Results.BadRequest(new { message = "Nội dung lượt đối chiếu vượt giới hạn." });
+        IReadOnlyList<WordReportLine> claims;
+        try
+        {
+            var input = await request.ReadFromJsonAsync<WordClaimsInput>(ct);
+            claims = GitProgressWordComparison.ValidateWordClaims(input?.Claims);
+        }
+        catch (InvalidDataException ex) { return Results.BadRequest(new { message = ex.Message }); }
+        catch (JsonException) { return Results.BadRequest(new { message = "Nội dung đối chiếu Word không hợp lệ." }); }
+        catch (NotSupportedException) { return Results.BadRequest(new { message = "Gửi các mục Word bằng JSON." }); }
+        var evidence = GitProgressWordComparison.ReadEvidence(run.EvidenceJson, complete: true, source: run);
+        if (evidence.Count == 0) return Results.Conflict(new { message = "Báo cáo Git chưa có nhóm kèm bằng chứng hợp lệ để đối chiếu." });
+        try { return Results.Ok(await ai.CompareWordAsync(claims, evidence, ct)); }
+        catch (InvalidDataException ex) { return Results.Json(new { message = ex.Message }, statusCode: 502); }
+        catch (Exception ex) when (!ct.IsCancellationRequested && ex is HttpRequestException or JsonException or OperationCanceledException)
+        { return Results.Json(new { message = "Ollama chưa hoàn tất lượt đối chiếu. Có thể thử lại." }, statusCode: 502); }
     }
 
     private static Guid Actor(ClaimsPrincipal user) =>

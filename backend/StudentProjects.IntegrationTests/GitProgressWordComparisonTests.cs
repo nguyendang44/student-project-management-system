@@ -48,11 +48,11 @@ public sealed class GitProgressWordComparisonTests
             """)) { BaseAddress = new Uri("http://localhost:11434/") };
         var comparison = await new AiGitProgressClient(http, new ConfigurationBuilder().Build())
             .CompareWordAsync(claims, evidence, CancellationToken.None);
-        Assert.Equal(50m, comparison.Score);
-        Assert.Equal(1, comparison.Full);
-        Assert.Equal(1, comparison.Partial);
+        Assert.Equal(33.3m, comparison.Score);
+        Assert.Equal(0, comparison.Full);
+        Assert.Equal(2, comparison.Partial);
         Assert.Equal(1, comparison.Missing);
-        Assert.Equal("Thêm ca kiểm thử và đã chạy đạt", comparison.Items[1].Claim);
+        Assert.Contains("Thêm ca kiểm thử và đã chạy đạt", comparison.Items[1].Claim);
         Assert.Equal(evidence[1], Assert.Single(comparison.Items[1].Evidence));
     }
 
@@ -75,10 +75,15 @@ public sealed class GitProgressWordComparisonTests
 
     private sealed class ModelReply(string answer) : HttpMessageHandler
     {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
-            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new StringContent(JsonSerializer.Serialize(new { response = answer }))
-            });
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            using var payload=JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+            var prompt=payload.RootElement.GetProperty("prompt").GetString()!;
+            using var data=JsonDocument.Parse(prompt[(prompt.LastIndexOf("\n{",StringComparison.Ordinal)+1)..]);
+            var ids=data.RootElement.GetProperty("claims").EnumerateArray().Select(c=>c.GetProperty("Id").GetInt32()).ToHashSet();
+            using var canned=JsonDocument.Parse(answer);
+            var filtered=new{items=canned.RootElement.GetProperty("items").EnumerateArray().Where(i=>ids.Contains(i.GetProperty("id").GetInt32())).Select(i=>i.Clone()).ToArray()};
+            return new(HttpStatusCode.OK){Content=new StringContent(JsonSerializer.Serialize(new{response=JsonSerializer.Serialize(filtered)}))};
+        }
     }
 }

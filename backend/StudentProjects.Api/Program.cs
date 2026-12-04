@@ -19,6 +19,8 @@ var builder = WebApplication.CreateBuilder(args);
 builder.WebHost.UseUrls("http://localhost:5103");
 builder.Services.AddOpenApi();
 builder.Services.AddInfrastructureSkeleton(builder.Configuration);
+builder.Services.AddDbContext<WeeklyReportsDbContext>(options =>
+    options.UseSqlServer(builder.Configuration.GetConnectionString("Default")));
 builder.Services.AddScoped<IPasswordHasher<User>, PasswordHasher<User>>();
 builder.Services.AddSingleton<TokenService>();
 builder.Services.AddRateLimiter(options =>
@@ -30,6 +32,12 @@ builder.Services.AddRateLimiter(options =>
     {
         PermitLimit = 8, Window = TimeSpan.FromHours(1), QueueLimit = 0, AutoReplenishment = true
     }));
+options.AddPolicy("word-comparison", http => RateLimitPartition.GetFixedWindowLimiter(
+        partitionKey: http.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? http.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        factory: _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = 120, Window = TimeSpan.FromHours(1), QueueLimit = 0, AutoReplenishment = true
+        }));
 options.AddPolicy("auth-login", http => RateLimitPartition.GetFixedWindowLimiter(
         partitionKey: http.Connection.RemoteIpAddress?.ToString() ?? "unknown",
         factory: _ => new FixedWindowRateLimiterOptions
@@ -136,6 +144,7 @@ app.MapV08Endpoints();
 app.MapGitHubV10Endpoints();
 app.MapCodeAnalysisV11Endpoints();
 app.MapGitProgressV11Endpoints();
+app.MapWeeklyReportsEndpoints();
 app.MapUserManagementEndpoints();
 app.MapSkeletonEndpoints();
 app.MapTopicEndpoints();

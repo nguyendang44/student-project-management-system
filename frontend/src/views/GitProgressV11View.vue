@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import GitProgressVerificationPanel from '../components/GitProgressVerificationPanel.vue'
+import GitProgressVerificationFilter from '../components/GitProgressVerificationFilter.vue'
+import { isReview, matchesVerification, verificationCounts, type VerificationFilter } from '../features/gitProgress/gitProgress.verification'
+
 import { HttpError } from '../api/client'
 import { useAuthStore } from '../stores/auth'
 import { projectProgressApi, type ProjectV07 } from '../features/progress/projectProgress.api'
@@ -70,6 +74,8 @@ const aiDiagnosticSummary = computed(() => {
   if (d.analysisStatus === 'connection-error') return 'Không kết nối được Ollama. Dữ kiện Git vẫn được giữ; kiểm tra Ollama rồi phân tích lại.'
   if (d.analysisStatus === 'invalid-response') return 'Ollama trả phản hồi lỗi hoặc sai cấu trúc. Dữ kiện Git vẫn được giữ; có thể phân tích lại.'
   if (d.sentFiles === 0) return 'Không có đoạn diff phù hợp được gửi cho Ollama.'
+  if (evidence.value.some(x => x.source === 'diff-work-report'))
+    return 'Báo cáo gom các thao tác GitHub liên quan thành mục công việc theo bằng chứng Git. Xem mức xác minh riêng của từng nhóm.'
   if (evidence.value.some(x => x.source === 'diff-feature-report'))
     return 'Các nhóm AI chỉ chứng minh tuyến API hoặc chưa đủ căn cứ. Báo cáo hiển thị từng thao tác API có bằng chứng từ Git diff; không phải danh sách chức năng đã hoàn thành.'
   if (d.featureReportStatus === 'accepted') return `AI đã tổng hợp ${d.featureReportAccepted ?? d.featureGroups} chức năng/công việc từ các dòng thay đổi có bằng chứng.`
@@ -82,6 +88,8 @@ const aiDiagnosticSummary = computed(() => {
 const explanationDiagnosticSummary = computed(() => {
   const d = aiDiagnostics.value
   if (!d) return ''
+  if (evidence.value.some(x => x.source === 'diff-work-report'))
+    return 'Báo cáo gom các thao tác GitHub liên quan thành mục công việc theo bằng chứng Git. Xem mức xác minh riêng của từng nhóm.'
   if (evidence.value.some(x => x.source === 'diff-feature-report'))
     return `Ollama có ${d.featureReportAccepted ?? 0} nhóm đạt bộ lọc gốc; báo cáo sử dụng các thao tác API đối chiếu trực tiếp từ Git để tránh gộp hoặc đặt tên sai.`
   if (d.featureReportStatus === 'accepted') return `Đã giữ ${d.featureReportAccepted ?? 0} chức năng có các bước và trích dẫn Git.`
@@ -93,13 +101,14 @@ const explanationDiagnosticSummary = computed(() => {
 // New reports use one card per user-visible feature; old report shapes remain readable.
 type DisplayWork = { item: GitProgressEvidence; explanation: string | null }
 const aiFeatureItems = computed(() => evidence.value.filter(x =>
-  x.source === 'ai-feature-report' || x.source === 'diff-feature-report'))
+  ['ai-feature-report', 'diff-feature-report', 'diff-work-report'].includes(x.source || '') && !isReview(x)))
 const hasDiffFeatureFallback = computed(() => aiFeatureItems.value.some(x => x.source === 'diff-feature-report'))
+const hasDiffWorkReport = computed(() => aiFeatureItems.value.some(x => x.source === 'diff-work-report'))
 const hasAiFeatureReport = computed(() => aiFeatureItems.value.length > 0)
 const workItems = computed<DisplayWork[]>(() => {
   if (aiFeatureItems.value.length > 0)
     return aiFeatureItems.value.map(item => ({ item, explanation: null }))
-  const rows = evidence.value
+  const rows = evidence.value.filter(x => !isReview(x))
   const oldExplainers = rows.filter(x => x.source === 'ollama-feature')
   const featureFacts = rows.filter(x => x.source === 'feature-rule')
   const primary = featureFacts.length > 0 ? featureFacts : rows.filter(x => x.source !== 'ollama-feature')
@@ -114,9 +123,14 @@ const workItems = computed<DisplayWork[]>(() => {
     return { item, explanation }
   })
 })
+const verificationFilter = ref<VerificationFilter>('all')
+watch(() => active.value?.id, () => { verificationFilter.value = 'all' })
+const reviewItems = computed(() => evidence.value.filter(isReview))
+const verificationTotals = computed(() => verificationCounts([...workItems.value.map(x => x.item), ...reviewItems.value]))
+const filteredReviews = computed(() => reviewItems.value.filter(item => matchesVerification(item, verificationFilter.value)))
 const evidenceGroups = computed(() => {
   const groups = new Map<string, DisplayWork[]>()
-  for (const row of workItems.value) {
+  for (const row of workItems.value.filter(row => matchesVerification(row.item, verificationFilter.value))) {
     const area = row.item.area || areaFromPath(row.item.file)
     if (!groups.has(area)) groups.set(area, [])
     groups.get(area)!.push(row)
@@ -131,7 +145,7 @@ const evidenceGroups = computed(() => {
 const groupedFeatureCount = computed(() => hasAiFeatureReport.value
   ? aiFeatureItems.value.length : workItems.value.filter(x => x.item.source === 'feature-rule').length)
 const supplemental = computed(() => groupedFeatureCount.value > 0
-  ? evidence.value.filter(x => !['feature-rule', 'ollama-feature', 'ai-feature-report', 'diff-feature-report'].includes(x.source || '')) : [])
+  ? evidence.value.filter(x => !['feature-rule', 'ollama-feature', 'ai-feature-report', 'diff-feature-report', 'diff-work-report', 'verification-review'].includes(x.source || '') && !isReview(x)) : [])
 // This label is deterministic from path/type. It is NOT an AI judgment
 // about completion, passing tests, or functionality running in production.
 function supplementalKind(row: GitProgressEvidence): string {
@@ -307,7 +321,7 @@ onUnmounted(stopPolling)
       <small>GitHub · v0.11 · Git Progress Analysis</small>
       <h2>Phân tích tiến độ giữa hai commit</h2>
       <p>AI nhóm các thay đổi ở nhiều file thành từng chức năng sinh viên đã thực hiện, giải thích cách triển khai và dẫn dòng Git để giảng viên đối chiếu.</p>
-      <RouterLink to="/ai-analysis">Quay lại AI Code Analysis</RouterLink>
+      <RouterLink :to="{ path: '/ai-analysis', query: { projectId, repositoryId, runId: active?.id, tab: 'analysis' } }">Quay lại Phân tích AI</RouterLink>
     </header>
     <p v-if="error" class="alert err" role="alert">{{ error }}</p>
     <p v-if="info" class="alert" role="status">{{ info }}</p>
@@ -456,8 +470,9 @@ onUnmounted(stopPolling)
               </template>
               <p class="hint">Chỉ lưu số lượng và nhóm lý do; không lưu câu trả lời thô của Ollama trong chẩn đoán.</p>
             </details>
-            <h4>{{ hasDiffFeatureFallback ? 'Các thao tác API có bằng chứng Git (đối chiếu)' : hasAiFeatureReport ? 'AI tổng hợp các chức năng sinh viên đã thực hiện' : 'Các công việc có bằng chứng từ thay đổi mã nguồn' }} ({{ groupedFeatureCount || workItems.length }})</h4>
-            <p class="hint" v-if="hasDiffFeatureFallback">
+            <h4>{{ hasDiffWorkReport ? 'Các công việc có bằng chứng từ Git diff' : hasDiffFeatureFallback ? 'Các thao tác API có bằng chứng Git (đối chiếu)' : hasAiFeatureReport ? 'AI tổng hợp các chức năng sinh viên đã thực hiện' : 'Các công việc có bằng chứng từ thay đổi mã nguồn' }} ({{ groupedFeatureCount || workItems.length }})</h4>
+            <p class="hint" v-if="hasDiffWorkReport">Các thao tác GitHub liên quan và mã kiểm thử tương ứng được trình bày cùng nhau; mức xác minh của mỗi nhóm phản ánh những dòng mã đã đối chiếu.</p>
+            <p class="hint" v-else-if="hasDiffFeatureFallback">
               Những nhóm chỉ dựa vào khai báo tuyến API được tách thành thao tác riêng. Mỗi mục trích dòng tuyến API và
               có thể kèm mã frontend/handler liên quan trực tiếp nếu có dòng thay đổi tương ứng; không chứng minh chức năng đã chạy đúng.
             </p>
@@ -469,6 +484,8 @@ onUnmounted(stopPolling)
               Chưa tạo được báo cáo chức năng AI đủ căn cứ. Các nhóm dự phòng dưới đây chỉ mô tả thay đổi thấy trong Git diff.
             </p>
             <p v-if="!workItems.length">Không có nhóm chức năng đủ bằng chứng trong phạm vi diff đã chọn; điều này không chứng minh sinh viên chưa làm việc.</p>
+            <GitProgressVerificationFilter v-model="verificationFilter" :counts="verificationTotals" />
+            <p v-if="!evidenceGroups.length && !filteredReviews.length">Không có nhóm ở mức xác minh đã chọn.</p>
             <section v-for="group in evidenceGroups" :key="group.area" class="evidence-group">
               <h5 v-if="!hasAiFeatureReport">{{ group.area }} · {{ group.items.length }} {{ groupedFeatureCount ? 'nhóm công việc' : 'nhận xét' }}</h5>
               <article v-for="(row, i) in group.items" :key="row.item.featureId || row.item.factId || i" class="evidence feature-report-card">
@@ -497,9 +514,7 @@ onUnmounted(stopPolling)
                     </li>
                   </ol>
                 </div>
-                <p v-if="hasAiFeatureReport && row.item.verificationStatus" class="feature-verification">
-                  <strong>Mức xác minh:</strong> {{ row.item.verificationStatus }}
-                </p>
+                <GitProgressVerificationPanel :item="row.item" />
                 <details v-if="hasAiFeatureReport && row.item.citations?.length" class="feature-all-evidence">
                   <summary>Tất cả file và dòng Git liên quan ({{ row.item.citations.length }})</summary>
                   <div v-for="(citation, j) in row.item.citations" :key="j" class="gp-citation">
@@ -518,6 +533,21 @@ onUnmounted(stopPolling)
                   <strong>Ý nghĩa do AI diễn giải (tham khảo)</strong>
                   <p>{{ row.explanation }}</p>
                 </div>
+              </article>
+            </section>
+            <section v-if="filteredReviews.length" class="verification-review-section">
+              <h4>Cần kiểm tra lại ({{ filteredReviews.length }})</h4>
+              <p class="hint">Các nhận xét dưới đây chưa được xác nhận là công việc đã thực hiện.</p>
+              <article v-for="(item, i) in filteredReviews" :key="item.featureId || i" class="evidence feature-report-card">
+                <b>{{ item.title }}</b>
+                <p><strong>Nhận xét cần đối chiếu lại:</strong> {{ item.description }}</p>
+                <GitProgressVerificationPanel :item="item" />
+                <details v-if="item.citations?.length">
+                  <summary>Xem dòng Git đã trích dẫn (chưa đủ chứng minh nhận xét)</summary>
+                  <div v-for="(citation, j) in item.citations" :key="j" class="gp-citation">
+                    <small>{{ citation.file }}</small><pre>{{ citation.evidence }}</pre>
+                  </div>
+                </details>
               </article>
             </section>
             <details v-if="supplemental.length" class="gp-supplemental">

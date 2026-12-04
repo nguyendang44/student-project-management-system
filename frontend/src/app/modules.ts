@@ -37,6 +37,7 @@ export interface ModuleSpec {
   useCases: string[]
   columns: string[]
   endpoints: string[]
+  navigation?: boolean
 }
 export const modules: ModuleSpec[] = [
   { id: 'guidance', path: '/guidance', group: 'Dự án',
@@ -382,6 +383,7 @@ export const modules: ModuleSpec[] = [
   },
   {
     "id": "github",
+    "navigation": false,
     "path": "/repositories",
     "group": "Tích hợp",
     "title": "GitHub repositories",
@@ -414,8 +416,8 @@ export const modules: ModuleSpec[] = [
     "id": "ai",
     "path": "/ai-analysis",
     "group": "Tích hợp",
-    "title": "AI code analysis",
-    "description": "Báo cáo chất lượng code mang tính tham khảo",
+    "title": "GitHub và báo cáo",
+    "description": "Repository GitHub, phân tích AI và báo cáo tuần của đồ án",
     "roles": [
       "Student",
       "Lecturer",
@@ -439,6 +441,7 @@ export const modules: ModuleSpec[] = [
   },
   {
     "id": "gitprogress",
+    "navigation": false,
     "path": "/git-progress",
     "group": "Tích hợp",
     "title": "Phân tích tiến độ Git",

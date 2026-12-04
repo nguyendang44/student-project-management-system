@@ -142,13 +142,15 @@ public sealed class GitProgressWorker(IServiceScopeFactory scopes, ILogger<GitPr
             var routeFallback = githubRoutes.Count == 0 &&
                 (featureReport.Items.Count == 0 || routeOnlyAi)
                 ? GitProgressFeatureReport.BuildRouteEvidenceReport(diff.Files) : [];
-            var displayedFeatures = githubRoutes.Count > 0
+            var displayedCandidates = githubRoutes.Count > 0
                 ? githubWork.Concat(otherAiFeatures).ToArray()
                 : routeFallback.Count > 0 ? routeFallback : featureReport.Items;
+            IReadOnlyList<ProgressAiFeature> displayedFeatures = displayedCandidates
+                .Where(f => f.Verification?.Level != "red").ToArray();
             var observations = githubRoutes.Count > 0
-                ? GitProgressFeatureReport.BuildAi(githubWork,
+                ? GitProgressFeatureReport.BuildAi(githubWork.Where(f => f.Verification?.Level != "red").ToArray(),
                         groupedGitHubWork ? "diff-work-report" : "diff-feature-report")
-                    .Concat(GitProgressFeatureReport.BuildAi(otherAiFeatures, offset: githubWork.Count)).ToList()
+                    .Concat(GitProgressFeatureReport.BuildAi(otherAiFeatures.Where(f => f.Verification?.Level != "red").ToArray(), offset: githubWork.Count)).ToList()
                 : displayedFeatures.Count > 0
                     ? GitProgressFeatureReport.BuildAi(displayedFeatures,
                         routeFallback.Count > 0 ? "diff-feature-report" : "ai-feature-report").ToList()
@@ -164,6 +166,8 @@ public sealed class GitProgressWorker(IServiceScopeFactory scopes, ILogger<GitPr
                     description = f.Description, citations = (object?)null,
                     source = ai.RuleBasedFallback ? "diff-rule" : "ollama"
                 }));
+            observations.AddRange(GitProgressFeatureReport.BuildReviews(featureReport.NeedsReview.Concat(
+                displayedCandidates.Where(f => f.Verification?.Level == "red"))));
             // Store ONLY aggregate diagnostic counters as a private metadata row in
             // EvidenceJson. GET strips it before returning normal work items. This
             // needs no migration and never persists Ollama text or diff snippets.

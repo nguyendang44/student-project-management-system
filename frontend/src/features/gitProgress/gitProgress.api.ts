@@ -25,6 +25,15 @@ export interface GitProgressFeatureStep {
   detail: string
   citations: GitProgressEvidenceCitation[]
 }
+export type GitVerificationLevel = 'green' | 'yellow' | 'red'
+export interface GitFeatureVerification {
+  level: GitVerificationLevel
+  label: string
+  reason: string
+  supported: string[]
+  missing: string[]
+  version: string
+}
 export interface GitProgressEvidence {
   area?: string
   file: string
@@ -37,10 +46,11 @@ export interface GitProgressEvidence {
   steps?: GitProgressFeatureStep[]
   components?: string[]
   technologies?: string[]
+  verification?: GitFeatureVerification
   verificationStatus?: string
   evidenceCoverage?: string
   aiExplanation?: string | null
-  source?: 'ollama' | 'diff-rule' | 'feature-rule' | 'ollama-feature' | 'ai-feature-report' | 'diff-feature-report' | 'diff-work-report'
+  source?: 'ollama' | 'diff-rule' | 'feature-rule' | 'ollama-feature' | 'ai-feature-report' | 'diff-feature-report' | 'diff-work-report' | 'verification-review'
 }
 export interface GitProgressRejectionDiagnostics {
   unknownId: number
@@ -108,7 +118,34 @@ export interface GitProgressRun extends GitProgressRunListItem {
   errorMessage: string | null
   repositoryUrl: string | null
 }
+export interface WordReportClaim { id: number; text: string; section?: string; location?: string }
+export interface WordDocumentItem extends WordReportClaim { kind: 'work' | 'plan' | 'context'; suggested: boolean; mainSection?: string | null }
+export interface WordDocumentPreview {
+  characters: number; paragraphs: number; tables: number; images: number; splitBlocks: number
+  items: WordDocumentItem[]; warnings: string[]
+}
+export interface WordReportedFunction { id: number; title: string; sourceIds: number[]; kind?: 'function' | 'support' }
+export interface WordFunctionSelection {
+  document: WordDocumentPreview; functions: WordReportedFunction[];
+  readItems: number; workItems: number; planItems: number; contextItems: number;
+  comparisonId?: string | null; selectionToken?: string | null;
+}
+export interface WordFunctionInput { id: number; title: string; claims: WordReportClaim[]; kind?: 'function' | 'support' }
+export interface WordAutomaticSelection {
+  document: WordDocumentPreview
+  claims: WordReportClaim[]
+  readItems: number
+  workItems: number
+  planItems: number
+  contextItems: number
+}
+export interface WordComparisonDetail {
+  id: number; sourceId: number; sourceText: string; claim: string; status: 'full' | 'partial' | 'missing';
+  reason: string; section?: string | null; location?: string | null;
+  evidence: (GitProgressEvidenceCitation & { id: number; title: string })[];
+}
 export interface WordComparisonResult {
+  proof?: string; proofs?: string[]
   score: number
   full: number
   partial: number
@@ -117,6 +154,14 @@ export interface WordComparisonResult {
     id: number
     claim: string
     status: 'full' | 'partial' | 'missing'
+    reason?: string | null
+    coveragePercent?: number | null
+    details?: WordComparisonDetail[] | null
+    assessmentMode?: string | null
+    supportedAspects?: string[] | null
+    missingAspects?: string[] | null
+    section?: string | null
+    location?: string | null
     evidence: (GitProgressEvidenceCitation & { id: number; title: string })[]
   }[]
 }
@@ -129,6 +174,23 @@ export const gitProgressApi = {
     request<GitProgressRunListItem[]>(`/v11/repositories/${repositoryId}/progress`, { signal }),
   removeFailed: (id: string) => request<void>(`/v11/progress/${id}`, { method: 'DELETE' }),
   get: (id: string) => request<GitProgressRun>(`/v11/progress/${id}`),
+  previewWord: (id: string, file: File, signal: AbortSignal) => {
+    const body = new FormData()
+    body.append('file', file)
+    return request<WordDocumentPreview>(`/v11/progress/${id}/word-preview`, { method: 'POST', body, signal })
+  },
+  identifyWord: (id: string, file: File, signal: AbortSignal, weeklyReportId?: string) => {
+    const body = new FormData()
+    body.append('file', file)
+    if (weeklyReportId) body.append('weeklyReportId', weeklyReportId)
+    return request<WordFunctionSelection>(`/v11/progress/${id}/word-identify`, { method: 'POST', body, signal })
+  },
+  compareWordFunctions: (id: string, functions: WordFunctionInput[], signal: AbortSignal, selectionToken?: string) =>
+    request<WordComparisonResult>(`/v11/progress/${id}/word-functions-comparison`, { method: 'POST', body: JSON.stringify({ functions, selectionToken }), signal }),
+  compareWordClaims: (id: string, claims: WordReportClaim[], signal: AbortSignal) =>
+    request<WordComparisonResult>(`/v11/progress/${id}/word-claims-comparison`, {
+      method: 'POST', body: JSON.stringify({ claims }), signal,
+    }),
   compareWord: (id: string, file: File, signal: AbortSignal) => {
     const body = new FormData()
     body.append('file', file)

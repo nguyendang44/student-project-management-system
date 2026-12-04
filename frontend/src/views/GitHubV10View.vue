@@ -7,18 +7,20 @@ import { projectProgressApi, type ProjectV07 } from '../features/progress/projec
 import { githubApi } from '../features/github/github.api'
 import type { GithubCommit, GithubRepositoryLink } from '../features/github/github.types'
 import { useAuthStore } from '../stores/auth'
+import { optionalIntegrationContext } from '../features/integration/integration.context'
 
 const auth = useAuthStore()
 const route = useRoute()
-const projects = ref<ProjectV07[]>([])
-const projectId = ref('')
-const links = ref<GithubRepositoryLink[]>([])
+const integration = optionalIntegrationContext()
+const projects = integration?.projects ?? ref<ProjectV07[]>([])
+const projectId = integration?.projectId ?? ref('')
+const links = integration?.repositories ?? ref<GithubRepositoryLink[]>([])
 const activeLinkId = ref('')
 const commits = ref<GithubCommit[]>([])
 const branches = ref<string[]>([])
 const repositoryUrl = ref('')
-const loading = ref(false)
-const busy = ref(false)
+const loading = integration?.repositoriesLoading ?? ref(false)
+const busy = integration?.writeBusy ?? ref(false)
 const loadingCommits = ref(false)
 const error = ref('')
 const message = ref('')
@@ -54,6 +56,7 @@ async function loadProjects() {
   finally { loading.value = false }
 }
 async function loadRepositories() {
+  if (integration) { await integration.reloadRepositories(); return }
   links.value = []
   commits.value = []
   branches.value = []
@@ -107,15 +110,19 @@ async function showCommits(link: GithubRepositoryLink) {
   catch (e) { error.value = errorMessage(e) }
   finally { loadingCommits.value = false }
 }
-watch(projectId, () => { void loadRepositories() })
+watch(projectId, () => {
+  activeLinkId.value = ''; commits.value = []; branches.value = []; error.value = ''; message.value = ''
+  if (!integration) void loadRepositories()
+})
 watch(() => route.query.projectId, id => {
   if (typeof id === 'string' && projects.value.some(p => p.id === id)) projectId.value = id
 })
-onMounted(() => { void loadProjects() })
+onMounted(() => { if (!integration) void loadProjects() })
 </script>
 
 <template>
-  <section class="intro">
+  <div class="github-repositories-view">
+  <section v-if="!integration" class="intro">
     <span class="section-chip">Tích hợp · v0.10</span>
     <h2>GitHub repositories</h2>
     <p>Sinh viên liên kết repository public với đồ án. Giảng viên xem branch mặc định và các commit gần đây.</p>
@@ -124,7 +131,7 @@ onMounted(() => { void loadProjects() })
   <p v-if="error" class="gh-notice gh-error" role="alert">{{ error }}</p>
   <p v-if="message" class="gh-notice gh-success" role="status">{{ message }}</p>
 
-  <article class="panel gh-panel">
+  <article v-if="!integration" class="panel gh-panel">
     <h3>Project</h3>
     <p v-if="loading">Đang tải...</p>
     <p v-if="!loading && !projects.length" class="gh-muted">Chưa có Project để liên kết repository.</p>
@@ -193,6 +200,7 @@ onMounted(() => { void loadProjects() })
       </table>
     </div>
   </article>
+  </div>
 </template>
 
 <style scoped>

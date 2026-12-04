@@ -10,9 +10,16 @@ public sealed record ProgressAiFeature(string Name, string Summary,
     IReadOnlyList<ProgressFeatureReportStep> Steps,
     IReadOnlyList<ProgressFeatureCitation> Citations,
     IReadOnlyList<string> Components, IReadOnlyList<string> Technologies,
-    string VerificationStatus, string EvidenceCoverage);
+    string VerificationStatus, string EvidenceCoverage)
+{
+    public ProgressFeatureVerification? Verification { get; init; }
+    public IReadOnlyList<string> UnverifiedSteps { get; init; } = [];
+}
 public sealed record ProgressAiFeatureReportResult(IReadOnlyList<ProgressAiFeature> Items,
-    int RawItems, int ParsedItems, int RejectedEvidence, string Status);
+    int RawItems, int ParsedItems, int RejectedEvidence, string Status)
+{
+    public IReadOnlyList<ProgressAiFeature> NeedsReview { get; init; } = [];
+}
 public sealed record ProgressFeatureEvidenceSet(IReadOnlyList<ProgressEvidenceReference> Items,
     int Total, int Omitted);
 
@@ -21,7 +28,7 @@ public sealed record ProgressFeatureEvidenceSet(IReadOnlyList<ProgressEvidenceRe
 /// business features, but every displayed step must resolve to exact added Git lines.
 /// Completion and test-pass claims are never inferred from a diff.
 /// </summary>
-public static class GitProgressFeatureReport
+public static partial class GitProgressFeatureReport
 {
     private static readonly Regex CompletionClaim = new(
         @"(?i)(?:đã\s+(?:hoàn\s+thành|hoàn\s+thiện|hoàn\s+tất|triển\s+khai(?:\s+thành\s+công)?|chạy\s+thành\s+công|kiểm\s+thử\s+thành\s+công|pass\s+(?:test|kiểm\s+thử))|hoàn\s+thành\s+(?:chức\s+năng|toàn\s+bộ)|hoàn\s+thành\s+100\s*%|\btests?\s+(?:đã\s+)?(?:all\s+)?pass(?:ed)?\b|\b100\s*%\s*(?:hoàn\s+thành|complete))",
@@ -63,6 +70,9 @@ public static class GitProgressFeatureReport
             factId = $"F{i + 1}",
             aiExplanation = byId.GetValueOrDefault($"F{i + 1}"),
             citations = f.Citations.Select(c => new { file = c.File, evidence = c.Evidence }).ToArray(),
+            verification = new ProgressFeatureVerification("yellow", "Có bằng chứng một phần",
+                "Nhóm dự phòng có dòng Git liên quan; chưa đủ đối chiếu toàn bộ nội dung chức năng.",
+                [], ["Cần kiểm tra phạm vi và mã xử lý của nhóm công việc."]),
             source = "feature-rule"
         }).ToArray();
     }
@@ -71,10 +81,10 @@ public static class GitProgressFeatureReport
         string source = "ai-feature-report", int offset = 0) =>
         features.Select((f, i) => (object)new
         {
-            file = f.Citations[0].File,
+            file = f.Citations.FirstOrDefault()?.File ?? "",
             area = "Chức năng",
             title = f.Name,
-            evidence = f.Citations[0].Evidence,
+            evidence = f.Citations.FirstOrDefault()?.Evidence ?? "",
             description = f.Summary,
             factId = $"AF{offset + i + 1}",
             featureId = $"AF{offset + i + 1}",
@@ -87,8 +97,9 @@ public static class GitProgressFeatureReport
             components = f.Components,
             technologies = f.Technologies,
             verificationStatus = f.VerificationStatus,
+            verification = f.Verification ?? VerifyFeature(f),
             evidenceCoverage = f.EvidenceCoverage,
-            source
+            source = (f.Verification ?? VerifyFeature(f)).Level == "red" ? "verification-review" : source
         }).ToArray();
 
     // Conservative safety net: only concrete new production endpoint mappings.
@@ -167,9 +178,10 @@ public static class GitProgressFeatureReport
                     [new ProgressFeatureCitation(source.File, source.Evidence)]));
             }
 
-            // A handler declaration proves its presence, not that its body ran.
+            // Describe only what the cited line proves. The route is cited in
+            // its own step; a signature alone has no URL or repository context.
             Add(mapped.File, "private static async Task<IResult> " + handler + "(",
-                $"Backend khai báo handler {handler} cho tuyến {verb} {route}.");
+                $"Backend khai báo handler `{handler}`.");
 
             // Scope action evidence to the added handler body in the *actual patch*,
             // including unchanged context and braces. Do not borrow SaveChanges,
@@ -240,12 +252,12 @@ public static class GitProgressFeatureReport
                 var view = "frontend/src/views/GitHubV10View.vue";
                 if (verb == "GET" && route.EndsWith("/projects/{projectId:guid}/repositories", StringComparison.Ordinal))
                 {
-                    AddHandler("!CanRead(project, user)", "Backend kiểm tra quyền xem repository của dự án.");
+                    AddHandler("!CanRead(project, user)", "Backend gọi `CanRead` để kiểm tra quyền xem.");
                     AddHandler("db.Repositories.AsNoTracking().Where(",
                         "Backend truy vấn các repository liên kết theo projectId.");
-                    AddHandler("return Results.Ok(rows)", "Backend có lệnh trả về danh sách repository.");
+                    AddHandler("return Results.Ok(rows)", "Backend trả về biến `rows` bằng Results.Ok.");
                     Add(api, "list:", "Frontend khai báo hàm list để gọi API liệt kê repository theo dự án.");
-                    AddContaining(view, "await githubApi.list(", "Giao diện có lời gọi tải danh sách repository.");
+                    AddContaining(view, "await githubApi.list(", "Giao diện gọi `list` qua githubApi để tải dữ liệu.");
                 }
                 else if (verb == "POST" && route.EndsWith("/repositories", StringComparison.Ordinal))
                 {
@@ -259,7 +271,7 @@ public static class GitProgressFeatureReport
                     AddHandler("db.SaveChangesAsync(ct)", "Backend có lệnh ghi các thay đổi liên kết vào cơ sở dữ liệu.");
                     AddHandler("Results.Created(", "Backend có lệnh trả về HTTP Created.");
                     Add(api, "link:", "Frontend khai báo hàm link nhận projectId và repositoryUrl.");
-                    AddContaining(view, "await githubApi.link(", "Giao diện có lời gọi API liên kết repository.");
+                    AddContaining(view, "await githubApi.link(", "Giao diện gọi `link` qua githubApi để gửi yêu cầu liên kết.");
                     AddContaining(view, "@submit.prevent=\"link\"", "Biểu mẫu có sự kiện gửi yêu cầu liên kết.");
                 }
                 else if (verb == "GET" && route.EndsWith("/commits", StringComparison.Ordinal))
@@ -268,7 +280,7 @@ public static class GitProgressFeatureReport
                     AddHandler("github.GetCommitsAsync(owner, repo", "Backend gọi client lấy commit từ GitHub.");
                     AddHandler("Items = commits", "Backend có lệnh trả về danh sách commit nhận được.");
                     Add(api, "commits:", "Frontend khai báo hàm commits để gọi API danh sách commit.");
-                    AddContaining(view, "githubApi.commits(link.id)", "Giao diện có lời gọi lấy commit của repository được chọn.");
+                    AddContaining(view, "githubApi.commits(link.id)", "Giao diện gọi `commits` qua githubApi để lấy commit.");
                     AddContaining(view, "commits.value = recent.items", "Giao diện gán kết quả commit vào danh sách hiển thị.");
                 }
                 else if (verb == "GET" && route.EndsWith("/branches", StringComparison.Ordinal))
@@ -276,18 +288,18 @@ public static class GitProgressFeatureReport
                     AddHandler("!CanRead(project, user)", "Backend kiểm tra quyền xem dữ liệu dự án.");
                     AddHandler("github.GetBranchesAsync(owner, repo", "Backend gọi client lấy branch từ GitHub.");
                     Add(api, "branches:", "Frontend khai báo hàm branches để gọi API danh sách nhánh Git.");
-                    AddContaining(view, "githubApi.branches(link.id)", "Giao diện có lời gọi lấy branch của repository được chọn.");
+                    AddContaining(view, "githubApi.branches(link.id)", "Giao diện gọi `branches` qua githubApi để lấy nhánh Git.");
                     AddContaining(view, "branches.value = foundBranches.items", "Giao diện gán kết quả branch vào danh sách hiển thị.");
                 }
                 else if (verb == "DELETE" && handler == "Unlink")
                 {
-                    AddHandler("!CanManage(project, user)", "Backend kiểm tra quyền quản lý trước khi gỡ liên kết.");
+                    AddHandler("!CanManage(project, user)", "Backend gọi `CanManage` để kiểm tra quyền quản lý.");
                     AddHandler("db.Repositories.Remove(link)",
                         "Backend xóa bản ghi liên kết khỏi DbContext, không xóa repository trên GitHub.");
-                    AddHandler("db.SaveChangesAsync(ct)", "Backend có lệnh lưu thao tác gỡ liên kết vào cơ sở dữ liệu.");
+                    AddHandler("db.SaveChangesAsync(ct)", "Backend gọi `SaveChangesAsync` để lưu thay đổi vào cơ sở dữ liệu.");
                     AddHandler("Results.NoContent()", "Backend có lệnh trả về HTTP No Content.");
-                    Add(api, "unlink:", "Frontend khai báo hàm unlink để gọi API gỡ liên kết repository.");
-                    AddContaining(view, "await githubApi.unlink(", "Giao diện có lời gọi API gỡ liên kết repository.");
+                    Add(api, "unlink:", "Frontend khai báo hàm `unlink` để gọi API gỡ liên kết.");
+                    AddContaining(view, "await githubApi.unlink(", "Giao diện gọi `unlink` qua githubApi để gửi yêu cầu gỡ liên kết.");
                     AddContaining(view, "@click=\"removeLink(", "Giao diện có nút gỡ liên kết.");
                 }
             }
@@ -406,20 +418,23 @@ public static class GitProgressFeatureReport
             .ToDictionary(g => g.Key, g => g.Single(), StringComparer.Ordinal);
         var accepted = new List<ProgressAiFeature>();
         var rejectedEvidence = 0;
+        var needsReview = new List<ProgressAiFeature>();
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var candidate in candidateList)
         {
             var name = Clean(candidate.Name, 100);
             var summary = Clean(candidate.Summary, 320);
-            if (name.Length < 4 || summary.Length < 25 || CompletionClaim.IsMatch(name + " " + summary))
-                continue;
-
+            if (name.Length < 4 || summary.Length < 25) continue;
+            // Store only bounded, safe summaries for the review UI; never raw model output.
+            if (!SafeReviewText(name) || !SafeReviewText(summary)) continue;
+            var missingSteps = new List<string>();
             var steps = new List<ProgressFeatureReportStep>();
             foreach (var step in candidate.Steps.Take(8))
             {
                 var detail = Clean(step.Detail, 260);
-                if (detail.Length < 18 || CompletionClaim.IsMatch(detail)) continue;
+                if (detail.Length < 18 || CompletionClaim.IsMatch(detail) || !SafeReviewText(detail))
+                { missingSteps.Add("Một bước mô tả chưa đủ rõ hoặc vượt quá bằng chứng mã nguồn."); continue; }
                 var citations = new List<ProgressFeatureCitation>();
                 foreach (var id in step.EvidenceIds.Distinct(StringComparer.Ordinal).Take(8))
                 {
@@ -430,7 +445,7 @@ public static class GitProgressFeatureReport
                 var distinct = citations.DistinctBy(x => (x.File, x.Evidence)).ToArray();
                 citations = distinct.Where(c => SupportsStepEvidence(detail, c)).ToList();
                 rejectedEvidence += distinct.Length - citations.Count;
-                if (citations.Count == 0) continue;
+                if (citations.Count == 0) { missingSteps.Add(detail); continue; }
                 steps.Add(new ProgressFeatureReportStep(detail, citations));
             }
 
@@ -439,15 +454,22 @@ public static class GitProgressFeatureReport
             if (steps.Count == 0 || allCitations.Length == 0 ||
                 !SupportsText(name + ". " + summary, allCitations) ||
                 !SupportsFeatureOperation(name, summary, allCitations))
+            {
+                needsReview.Add(ReviewFeature(name, summary, steps, allCitations.Length == 0
+                    ? "Không có dòng Git hợp lệ hỗ trợ nhận xét này."
+                    : "Mô tả hoặc tên nhóm vượt quá những hành động được dòng Git chứng minh."));
                 continue;
+            }
 
             var normalized = Regex.Replace(name, @"[^\p{L}\p{N}]+", " ").Trim();
             if (!names.Add(normalized)) continue;
-            accepted.Add(CreateFeature(name, summary, steps));
+            var feature = CreateFeature(name, summary, steps, missingSteps);
+            if (feature.Verification?.Level == "red") needsReview.Add(feature);
+            else accepted.Add(feature);
         }
 
         var status = accepted.Count > 0 ? "accepted" : rawItems == 0 ? "empty" : "filtered";
-        return new ProgressAiFeatureReportResult(accepted, rawItems, candidateList.Length, rejectedEvidence, status);
+        return new ProgressAiFeatureReportResult(accepted, rawItems, candidateList.Length, rejectedEvidence, status) { NeedsReview = needsReview };
     }
 
     // Multiple model batches may refer to the same feature. Recombine the
@@ -456,31 +478,25 @@ public static class GitProgressFeatureReport
         features.GroupBy(x => Regex.Replace(x.Name, @"[^\p{L}\p{N}]+", " ").Trim(),
                 StringComparer.OrdinalIgnoreCase)
             .Select(g => CreateFeature(g.First().Name, g.First().Summary,
-                g.SelectMany(x => x.Steps).DistinctBy(x => x.Detail).Take(16).ToArray()))
+                g.SelectMany(x => x.Steps).DistinctBy(x => x.Detail).Take(16).ToArray(),
+                g.SelectMany(x => x.UnverifiedSteps).Where(detail => !g.SelectMany(x => x.Steps).Any(step => step.Detail == detail)).Distinct().ToArray()))
             .ToArray();
 
     private static ProgressAiFeature CreateFeature(string name, string summary,
-        IReadOnlyList<ProgressFeatureReportStep> steps)
+        IReadOnlyList<ProgressFeatureReportStep> steps, IReadOnlyList<string>? unverifiedSteps = null)
     {
         var citations = steps.SelectMany(x => x.Citations)
             .DistinctBy(x => (x.File, x.Evidence)).ToArray();
         var components = Components(citations);
         var technologies = Technologies(citations);
-        var production = citations.Any(c => IsProductionPath(c.File));
         var tests = citations.Any(c => IsTestPath(c.File));
-        var layers = components.Count(x => x is "Frontend" or "Backend/API" or "Cơ sở dữ liệu");
-        var verification = production && tests && layers >= 2
-            ? "Có mã triển khai ở nhiều lớp và có mã kiểm thử trong diff; chưa có kết quả chạy test để xác nhận pass."
-            : production && tests
-                ? "Có thay đổi ở một lớp triển khai và có mã kiểm thử; chưa đủ chứng minh toàn bộ luồng hoặc test đã pass."
-                : production && layers >= 2
-                    ? "Có bằng chứng mã ở nhiều lớp triển khai; chưa xác minh chức năng chạy thực tế."
-                    : production
-                        ? "Bằng chứng mới ở một lớp triển khai; chưa đủ xác nhận toàn bộ chức năng hoặc hành vi chạy thực tế."
-                        : "Chỉ có bằng chứng kiểm thử/cấu hình/tài liệu; chưa chứng minh chức năng production mới.";
-        return new ProgressAiFeature(name, summary, steps, citations, components, technologies,
-            verification, citations.Select(c => c.File).Distinct(StringComparer.Ordinal).Count() > 1
-                ? "Đối chiếu nhiều file" : "Bằng chứng một file");
+        var feature = new ProgressAiFeature(name, summary, steps, citations, components, technologies,
+            "", citations.Select(c => c.File).Distinct(StringComparer.Ordinal).Count() > 1
+                ? "Đối chiếu nhiều file" : "Bằng chứng một file") { UnverifiedSteps = unverifiedSteps ?? [] };
+        var assessment = VerifyFeature(feature);
+        if (tests && !assessment.Reason.Contains("kết quả chạy test", StringComparison.Ordinal))
+            assessment = assessment with { Reason = assessment.Reason + " Có mã kiểm thử; chưa có kết quả chạy test để xác nhận pass." };
+        return feature with { Verification = assessment, VerificationStatus = assessment.Reason };
     }
 
     // Restrict feature claims to their actual domain. Merely referencing any

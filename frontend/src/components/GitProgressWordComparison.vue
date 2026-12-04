@@ -1,49 +1,81 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
-import { gitProgressApi, type GitProgressRun,
-  type WordComparisonResult } from '../features/gitProgress/gitProgress.api'
-
-const props = defineProps<{ report: GitProgressRun | null }>()
-const file = ref<File | null>(null)
-const result = ref<WordComparisonResult | null>(null)
-const error = ref('')
-const busy = ref(false)
+import { gitProgressApi, type GitProgressRun, type WordComparisonResult, type WordFunctionSelection } from '../features/gitProgress/gitProgress.api'
+import WordComparisonResultView from './WordComparisonResultView.vue'
+import { wordComparisonHistoryApi, type SavedWordComparison } from '../features/integration/wordComparisonHistory.api'
+import { compareFunctions, validateWordFunctions, WORD_FILE_BYTES } from '../features/gitProgress/gitProgress.wordComparison'
+const props = defineProps<{ report: GitProgressRun | null; sourceFile?: File | null; weeklyReportId?: string }>()
+const emit = defineEmits<{ saved: [SavedWordComparison] }>()
+const resultSelection = ref<WordFunctionSelection | null>(null)
+const saved = ref<SavedWordComparison | null>(null), saving = ref(false), saveError = ref('')
+const pendingSave = ref<{ selectionToken: string; receipts: string[] } | null>(null)
+let generation = 0
+const file = ref<File | null>(null), automatic = ref<WordFunctionSelection | null>(null)
+const result = ref<WordComparisonResult | null>(null), error = ref('')
+const phase = ref<'idle' | 'identifying' | 'comparing' | 'done' | 'failed' | 'cancelled'>('idle')
+const completed = ref(0), total = ref(0)
+const busy = computed(() => phase.value === 'identifying' || phase.value === 'comparing')
 const selected = computed(() => props.report?.status === 'COMPLETED' ? props.report : null)
-let comparisonRequest: AbortController | undefined
-
+const progressPercent = computed(() => total.value ? Math.floor(completed.value * 100 / total.value) : 0)
+const warnings = computed(() => (automatic.value?.document.warnings ?? []).filter(w => typeof w === 'string' && w.trim()))
+let activeRequest: AbortController | undefined
+function cancel() {
+  activeRequest?.abort(); activeRequest = undefined
+  if (busy.value) phase.value = 'cancelled'
+}
+function clear() {
+  cancel(); file.value = null; automatic.value = null; result.value = null; error.value = ''
+  generation++; saved.value = null; saving.value = false; saveError.value = ''; pendingSave.value = null; resultSelection.value = null
+  phase.value = 'idle'; completed.value = 0; total.value = 0
+}
 function selectFile(event: Event) {
-  file.value = (event.target as HTMLInputElement).files?.item(0) ?? null
-  result.value = null
-  error.value = ''
+  const value = (event.target as HTMLInputElement).files?.item(0) ?? null
+  clear(); file.value = value
 }
-async function compare() {
-  if (!selected.value || !file.value || busy.value) return
-  const request = new AbortController()
-  const reportId = selected.value.id
-  comparisonRequest = request
-  busy.value = true
-  result.value = null
-  error.value = ''
-  try {
-    const comparison = await gitProgressApi.compareWord(reportId, file.value, request.signal)
-    if (!request.signal.aborted && selected.value?.id === reportId) result.value = comparison
-  } catch (exception) {
-    if (!request.signal.aborted)
-      error.value = exception instanceof Error ? exception.message : 'Không đối chiếu được báo cáo Word.'
-  } finally {
-    if (comparisonRequest === request) { comparisonRequest = undefined; busy.value = false }
+async function compareWholeWord() {
+  if (!selected.value || !file.value || busy.value || saving.value) return
+  if (!/\.docx$/i.test(file.value.name) || !file.value.size || file.value.size > WORD_FILE_BYTES) {
+    error.value = 'Chọn file Word .docx có nội dung, tối đa 10 MB.'; return
   }
+  const request = new AbortController(), reportId = selected.value.id
+  saved.value = null; saveError.value = ''; pendingSave.value = null
+  activeRequest = request; phase.value = 'identifying'; error.value = ''; automatic.value = null
+  completed.value = 0; total.value = 0
+  try {
+    const recognized = validateWordFunctions(await gitProgressApi.identifyWord(reportId, file.value, request.signal, props.weeklyReportId))
+    if (request.signal.aborted || selected.value?.id !== reportId) return
+    if (!recognized.selectionToken || !recognized.comparisonId) throw new Error('Cần cập nhật backend để lưu lịch sử đối chiếu.')
+    automatic.value = recognized; total.value = recognized.functions.length; phase.value = 'comparing'
+    const comparison = await compareFunctions(recognized,
+      (functions, signal) => gitProgressApi.compareWordFunctions(reportId, functions, signal, recognized.selectionToken!), request.signal,
+      count => { if (!request.signal.aborted && selected.value?.id === reportId) completed.value = count })
+    if (request.signal.aborted || selected.value?.id !== reportId) return
+    result.value = comparison; resultSelection.value = recognized; phase.value = 'done'
+    if (comparison.proofs?.length !== recognized.functions.length) { saveError.value = 'Kết quả thiếu chứng thực để lưu; hãy cập nhật backend và đối chiếu lại.'; return }
+    pendingSave.value = { selectionToken: recognized.selectionToken, receipts: comparison.proofs }; await saveCompleted()
+  } catch (exception) {
+    if (!request.signal.aborted) { phase.value = 'failed'; error.value = exception instanceof Error ? exception.message : 'Chưa đối chiếu xong. Chưa tính tỷ lệ mới.' }
+  } finally { if (activeRequest === request) activeRequest = undefined }
 }
-
-watch(() => selected.value?.id, () => {
-  comparisonRequest?.abort()
-  comparisonRequest = undefined
-  file.value = null
-  result.value = null
-  error.value = ''
-  busy.value = false
-}, { flush: 'sync' })
-onUnmounted(() => comparisonRequest?.abort())
+async function saveCompleted() {
+  if (!pendingSave.value || saving.value) return
+  const current = generation, payload = pendingSave.value
+  saving.value = true; saveError.value = ''
+  try {
+    const snapshot = await wordComparisonHistoryApi.save(payload.selectionToken, payload.receipts)
+    if (generation !== current) return
+    saved.value = snapshot; pendingSave.value = null; emit('saved', snapshot)
+  } catch (e) {
+    if (generation === current) saveError.value = e instanceof Error ? e.message : 'Chưa xác nhận lưu kết quả. Kiểm tra lịch sử hoặc bấm lưu lại.'
+  } finally { if (generation === current) saving.value = false }
+}
+function savedTime(value: string) { return new Intl.DateTimeFormat('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', dateStyle: 'short', timeStyle: 'short', hour12: false }).format(new Date(value)) }
+function originalItems(id: number) {
+  const ids = new Set(automatic.value?.functions.find(f => f.id === id)?.sourceIds ?? [])
+  return automatic.value?.document.items.filter(i => ids.has(i.id)) ?? []
+}
+watch([() => selected.value?.id, () => props.sourceFile], () => { clear(); file.value = props.sourceFile ?? null }, { flush: 'sync', immediate: true })
+onUnmounted(() => { generation++; cancel() })
 </script>
 
 <template>
@@ -51,46 +83,66 @@ onUnmounted(() => comparisonRequest?.abort())
     <h3 id="word-heading">Đối chiếu báo cáo Word</h3>
     <p v-if="!selected">Chọn báo cáo Git ở phần chức năng để đối chiếu.</p>
     <p v-else class="word-hint">Dùng báo cáo đang hiển thị · {{ selected.baseSha.slice(0, 8) }} → {{ selected.headSha.slice(0, 8) }}</p>
-    <form v-if="selected" :key="selected.id" class="word-form" @submit.prevent="compare">
-      <label class="word-field">
-        Báo cáo Word (.docx, tối đa 2 MB)
-        <input type="file" accept=".docx" :disabled="busy" @change="selectFile">
+    <form v-if="selected" :key="selected.id" class="word-form" @submit.prevent="compareWholeWord">
+      <label v-if="!sourceFile" class="word-field">Báo cáo Word (.docx, tối đa 10 MB)
+        <input type="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" :disabled="busy || saving" @change="selectFile">
       </label>
-      <button type="submit" :disabled="!file || busy">
-        {{ busy ? 'Đang đối chiếu…' : 'Đối chiếu với báo cáo Git' }}
-      </button>
+      <p v-else class="word-hint">File đã lưu: <strong>{{ sourceFile.name }}</strong></p>
+      <button type="submit" class="word-submit" :disabled="!file || busy || saving">{{ phase === 'identifying' ? 'AI đang đọc Word…' : 'Đối chiếu toàn bộ Word với Git' }}</button>
     </form>
-    <p v-if="error" role="alert" class="word-error">{{ error }}</p>
+    <p class="word-hint">Hỗ trợ nhiều mục, danh sách, bảng nhiều dòng và đoạn dài. Ảnh/sơ đồ chưa được đọc bằng OCR.
+      <span v-if="sourceFile">Đang đọc file đã nộp theo tuần; đối chiếu không thay đổi bản nộp.</span>
+      <span v-else>File chọn ở đây chỉ dùng cho lượt đối chiếu. Sinh viên dùng biểu mẫu Nộp báo cáo tuần để lưu file cho giảng viên.</span>
+    </p>
+    <p v-if="error" role="alert" class="word-error">{{ error }} <span v-if="result">Kết quả lượt trước được giữ lại.</span></p>
+    <p class="word-hint">Mỗi chức năng nên là một mục lớn (Heading 1) trong Word. Đặt phần bổ sung/thay đổi nhỏ thành một mục riêng; Input, Output và quy trình nằm bên trong mục đó.</p>
+    <p class="word-hint">AI đọc toàn bộ phần văn bản và bảng được hỗ trợ, xác định các công việc rồi đối chiếu bằng chứng Git. Giữ các chức năng chính và nhóm thay đổi nhỏ; Input, Output và quy trình là mô tả chung, không chấm từng câu hoặc từng bước.</p>
+    <p v-if="automatic" class="word-success">AI đọc {{ automatic.readItems }} mục, tổng hợp {{ automatic.workItems }} ý công việc thành {{ automatic.functions.filter(f => f.kind !== 'support').length }} chức năng<span v-if="automatic.functions.some(f => f.kind === 'support')"> và {{ automatic.functions.filter(f => f.kind === 'support').length }} nhóm bổ sung/thay đổi nhỏ</span>; tách riêng {{ automatic.planItems }} mục kế hoạch và {{ automatic.contextItems }} mục ngữ cảnh.</p>
+    <ul v-if="warnings.length" class="word-hint"><li v-for="warning in warnings" :key="warning">{{ warning }}</li></ul>
+    <section v-if="automatic && (!result || busy)">
+      <h4>Các nhóm công việc sinh viên báo cáo</h4>
+      <ol><li v-for="f in automatic.functions" :key="f.id"><strong>{{ f.title }}</strong>
+        <details><summary>Xem nội dung Word gốc ({{ f.sourceIds.length }} mục)</summary>
+          <p v-for="i in originalItems(f.id)" :key="i.id"><small>{{ i.section }} · {{ i.location }}</small><br>{{ i.text }}</p>
+        </details>
+      </li></ol>
+    </section>
+    <div v-if="busy" class="word-status" role="status" aria-live="polite">
+      <template v-if="phase === 'identifying'"><strong>Bước 1/2 · AI đang đọc Word và tổng hợp chức năng…</strong><p>Đang phân biệt nội dung đã làm, kế hoạch và ngữ cảnh. Tài liệu dài được chia thành nhiều lượt đọc; chưa tính tỷ lệ ở bước này.</p></template>
+      <template v-else>
+        <strong>Bước 2/2 · Đang đối chiếu {{ completed }}/{{ total }} nhóm công việc · {{ progressPercent }}%</strong>
+        <progress :value="completed" :max="total" :aria-label="`Đã đối chiếu ${completed} trên ${total} chức năng`" />
+        <p>AI đối chiếu toàn bộ mô tả của từng chức năng/nhóm bổ sung với báo cáo Git. Lượt trả thiếu có thể được thử lại; chưa tính tỷ lệ cuối khi chưa xử lý đủ.</p>
+      </template>
+      <button type="button" @click="cancel">Dừng đối chiếu</button>
+    </div>
+    <p v-if="phase === 'cancelled'" role="status">Đã dừng. Chưa tính tỷ lệ mới.<span v-if="result"> Kết quả lượt trước được giữ lại.</span></p>
+    <p v-if="saving" role="status">Đã đối chiếu xong · Đang lưu kết quả…</p>
+    <p v-if="saved" class="word-success" role="status">Đã lưu {{ saved.score }}% · {{ savedTime(saved.completedAt) }}. Có thể mở lại trong Lịch sử đối chiếu.</p>
+    <div v-if="saveError" role="alert" class="word-error"><p>Chưa xác nhận lưu kết quả: {{ saveError }}</p>
+      <button v-if="pendingSave" type="button" :disabled="saving" @click="saveCompleted">Lưu lại kết quả</button>
+    </div>
     <section v-if="result" aria-live="polite">
-      <h4>Tỷ lệ đối chiếu {{ result.score }}%</h4>
-      <p>{{ result.full }} đầy đủ · {{ result.partial }} một phần · {{ result.missing }} chưa tìm thấy</p>
-      <p class="word-hint">Từng mục Word được tính với trọng số 1, 0,5 hoặc 0. Mở dòng Git để kiểm tra kết quả gợi ý.</p>
-      <ol class="word-results">
-        <li v-for="row in result.items" :key="row.id">
-          <strong>{{ { full: 'Có bằng chứng', partial: 'Có bằng chứng một phần', missing: 'Chưa tìm thấy bằng chứng' }[row.status] }}</strong>
-          <p>{{ row.claim }}</p>
-          <details v-if="row.evidence.length">
-            <summary>Xem dòng Git</summary>
-            <div v-for="citation in row.evidence" :key="citation.id">
-              <p class="word-hint">{{ citation.title }} · {{ citation.file }}</p>
-              <pre>{{ citation.evidence }}</pre>
-            </div>
-          </details>
-        </li>
-      </ol>
+      <p v-if="phase !== 'done'" class="word-hint">Kết quả lượt đối chiếu trước; lượt mới chưa được tính vào tỷ lệ này.</p>
+      <p v-else class="word-success">Đã đối chiếu xong {{ result.items.length }} nhóm công việc.</p>
+      <WordComparisonResultView :result="result" :selection="resultSelection" />
     </section>
   </section>
 </template>
 
 <style scoped>
-.word-panel { border: 1px solid #cbd5e1; border-radius: 10px; padding: 1rem; min-width: 0; }
-.word-panel h3 { margin: 0 0 .75rem; }
-.word-form { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; margin: 1rem 0; }
-.word-field { display: grid; gap: .35rem; min-width: 0; }
-.word-field select, .word-field input { max-width: 100%; }
-.word-error { color: #b91c1c; }
-.word-hint { color: var(--text-muted, #475569); overflow-wrap: anywhere; }
-.word-results { padding-left: 1.5rem; }
-.word-results li { padding: .7rem 0; border-top: 1px solid #cbd5e1; }
+.word-panel { border: 1px solid #cbd5e1; border-radius: 12px; padding: 1rem; min-width: 0; }
+h3 { margin: 0 0 .75rem; } h4 { margin: 1rem 0 .5rem; }
+.word-form, .word-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin: 1rem 0; }
+.word-field { display: grid; gap: .35rem; min-width: 0; } .word-field input { max-width: 100%; }
+button, select { border: 1px solid #cbd5e1; padding: .5rem .7rem; border-radius: 6px; font: inherit; background: var(--surface, #fff); color: inherit; cursor: pointer; }
+button:disabled { opacity: .5; cursor: default; } button:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
+.word-submit { background: #1d4ed8; color: #fff; border-color: #1d4ed8; }
+.word-error { color: #b91c1c; } .word-hint, small { color: var(--text-muted, #475569); overflow-wrap: anywhere; font-size: .85rem; line-height: 1.6; }
+.word-notes { margin: .7rem 0; font-size: .9rem; } summary { cursor: pointer; }
+.word-status { padding: .8rem; margin-top: 1rem; border-radius: 8px; background: #eff6ff; color: #1e3a8a; font-size: .9rem; } progress { display: block; width: 100%; margin-top: .7rem; }
+.word-success { color: #166534; } .word-results { padding-left: 1.5rem; }
+.word-results .full > strong { color: #166534; } .word-results .partial > strong { color: #854d0e; } .word-results .missing > strong { color: #991b1b; }
+.word-results li { padding: .7rem 0; border-top: 1px solid #cbd5e1; } .word-results small { display: block; } .word-results p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .word-results pre { white-space: pre-wrap; overflow-wrap: anywhere; background: rgba(100,116,139,.09); padding: .7rem; }
 </style>

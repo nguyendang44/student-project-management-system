@@ -22,3 +22,16 @@ export async function request<T>(path: string, init: RequestInit = {}, explicitT
   }
   return body as T
 }
+
+/** Authenticated binary download; never expose a private upload as a public URL. */
+export async function requestFile(path: string, signal?: AbortSignal): Promise<Blob> {
+  const token = getToken()
+  const response = await fetch(`${API_BASE}${path}`, {
+    signal, headers: token ? { Authorization: `Bearer ${token}` } : {},
+  })
+  if (!response.ok) {
+    const body: unknown = await response.json().catch(() => null)
+    throw new HttpError(response.status, body && typeof body === 'object' && 'message' in body ? body as ApiFailure : null)
+  }
+  return response.blob()
+}

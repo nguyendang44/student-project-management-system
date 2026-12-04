@@ -7,66 +7,31 @@ using StudentProjects.Domain.Entities;
 
 namespace StudentProjects.Api.Services;
 
-public sealed record WordReportLine(int Id, string Text);
+public sealed record WordReportLine(int Id, string Text, string? Section = null, string? Location = null, string? Context = null);
 public sealed record WordEvidence(int Id, string Title, string File, string Evidence,
     Guid? GitProgressRunId = null, string? BaseSha = null, string? HeadSha = null,
     string? FeatureDescription = null, string? ImplementationSteps = null);
-public sealed record WordComparisonRow(int Id, string Claim, string Status, IReadOnlyList<WordEvidence> Evidence);
+public sealed record WordComparisonDetail(int Id, int SourceId, string SourceText, string Claim, string Status,
+    IReadOnlyList<WordEvidence> Evidence, string Reason, string? Section = null, string? Location = null);
+public sealed record WordComparisonRow(int Id, string Claim, string Status, IReadOnlyList<WordEvidence> Evidence,
+    string? Section = null, string? Location = null, string? Reason = null, decimal? CoveragePercent = null,
+    IReadOnlyList<WordComparisonDetail>? Details = null,
+    IReadOnlyList<string>? SupportedAspects = null, IReadOnlyList<string>? MissingAspects = null,
+    string? AssessmentMode = null);
 public sealed record WordComparisonResult(decimal Score, int Full, int Partial, int Missing,
     IReadOnlyList<WordComparisonRow> Items);
 
 public static partial class GitProgressWordComparison
 {
-    public const int MaxFileBytes = 2 * 1024 * 1024;
-    private static readonly XNamespace Word = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    public const int MaxFileBytes = 10 * 1024 * 1024;
 
     public static IReadOnlyList<WordReportLine> ReadClaims(Stream input)
     {
-        using var zip = new ZipArchive(input, ZipArchiveMode.Read, leaveOpen: true);
-        var part = zip.GetEntry("word/document.xml");
-        if (part is null || part.Length > 4 * 1024 * 1024)
-            throw new InvalidDataException("Không đọc được nội dung Word hoặc nội dung vượt giới hạn.");
-        using var source = part.Open();
-        using var reader = XmlReader.Create(source, new XmlReaderSettings
-        {
-            DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = 4 * 1024 * 1024
-        });
-        var document = XDocument.Load(reader);
-        var body = document.Root?.Element(Word + "body")
-            ?? throw new InvalidDataException("File Word không có nội dung văn bản.");
-        var lines = new List<(string Text, bool Heading)>();
-        foreach (var element in body.Elements())
-        {
-            if (element.Name == Word + "p")
-            {
-                var style = (string?)element.Element(Word + "pPr")?.Element(Word + "pStyle")?.Attribute(Word + "val");
-                lines.Add((Text(element), style is "Title" or "Subtitle" ||
-                    (style?.StartsWith("Heading", StringComparison.OrdinalIgnoreCase) ?? false)));
-            }
-            else if (element.Name == Word + "tbl")
-            {
-                lines.AddRange(element.Elements(Word + "tr").Where(row =>
-                    row.Element(Word + "trPr")?.Element(Word + "tblHeader") is null)
-                    .Select(row => (string.Join(" | ", row.Elements(Word + "tc").Select(cell =>
-                        string.Join(" ", cell.Descendants(Word + "p").Select(Text))).Where(s => s.Length > 0)), false)));
-            }
-        }
-
-        // A work section lets the author keep context and plans outside the denominator.
-        var start = lines.FindIndex(line => line.Text.TrimEnd(':').Equals("Công việc đã thực hiện",
-            StringComparison.OrdinalIgnoreCase));
-        var claims = (start >= 0 ? lines.Skip(start + 1).TakeWhile(line => !line.Heading) : lines)
-            .Where(line => !line.Heading && line.Text.Length > 0).Select(line => line.Text)
-            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        if (claims.Length == 0)
-            throw new InvalidDataException("Không tìm thấy công việc dạng văn bản trong file Word.");
-        if (claims.Length > 20 || claims.Any(claim => claim.Length > 500))
-            throw new InvalidDataException("Dùng tối đa 20 công việc, mỗi đoạn văn hoặc dòng bảng tối đa 500 ký tự.");
-        return claims.Select((claim, index) => new WordReportLine(index + 1, claim)).ToArray();
-
-        static string Text(XElement element) => string.Concat(element.Descendants(Word + "t")
-            .Where(t => !t.Ancestors(Word + "drawing").Any() && !t.Ancestors(Word + "pict").Any())
-            .Select(t => t.Value)).Trim();
+        var document = ReadDocument(input);
+        var claims = document.Items.Where(item => item.Suggested)
+            .Select((item, index) => new WordReportLine(index + 1, item.Text, item.Section, item.Location)).ToArray();
+        if (claims.Length == 0) throw new InvalidDataException("Chưa xác định được công việc. Hãy xem trước Word và chọn nội dung cần đối chiếu.");
+        return ValidateWordClaims(claims, MaxSelectedClaims);
     }
 
     public static IReadOnlyList<WordEvidence> ReadEvidence(string evidenceJson, bool complete = false, GitProgressRun? source = null)
@@ -78,6 +43,12 @@ public static partial class GitProgressWordComparison
             if (item.ValueKind != JsonValueKind.Object ||
                 !item.TryGetProperty("title", out var title) || title.ValueKind != JsonValueKind.String ||
                 !item.TryGetProperty("citations", out var citations) || citations.ValueKind != JsonValueKind.Array)
+                continue;
+            // Review candidates are never achievement evidence for Word or Milestones.
+            if (item.TryGetProperty("source", out var itemSource) && itemSource.ValueKind == JsonValueKind.String &&
+                itemSource.GetString() == "verification-review" ||
+                item.TryGetProperty("verification", out var verification) && verification.ValueKind == JsonValueKind.Object &&
+                verification.TryGetProperty("level", out var level) && level.ValueKind == JsonValueKind.String && level.GetString() == "red")
                 continue;
             var candidates = new List<(string File, string Line)>();
             foreach (var citation in citations.EnumerateArray())
@@ -146,7 +117,7 @@ public static partial class GitProgressWordComparison
             if (status != "missing" && selected.Count == 0)
                 throw new InvalidDataException("Ollama chưa dẫn bằng chứng cho một công việc. Vui lòng thử lại.");
             if (status == "full" && RuntimeClaim().IsMatch(claim.Text)) status = "partial";
-            result.Add(new WordComparisonRow(key, claim.Text, status, status == "missing" ? [] : selected));
+            result.Add(new WordComparisonRow(key, claim.Text, status, status == "missing" ? [] : selected, claim.Section, claim.Location));
         }
         return result.OrderBy(x => x.Id).ToArray();
     }
@@ -155,10 +126,10 @@ public static partial class GitProgressWordComparison
     {
         var full = items.Count(row => row.Status == "full");
         var partial = items.Count(row => row.Status == "partial");
-        return new WordComparisonResult(Math.Round((full + partial * 0.5m) * 100 / items.Count, 1),
+        return new WordComparisonResult(items.Count == 0 ? 0 : Math.Round((full + partial * 0.5m) * 100 / items.Count, 1),
             full, partial, items.Count - full - partial, items);
     }
 
-    [GeneratedRegex(@"(?i)\b(?:pass(?:ed)?|chạy\s+(?:đạt|đúng|thành công)|kiểm thử\s+(?:đạt|thành công)|triển khai\s+thành công|đã deploy|đã đưa lên production)\b")]
+    [GeneratedRegex(@"(?i)\b(?:pass(?:ed)?|chạy\s+(?:đạt|đúng|thành công)|hoạt động\s+(?:đúng|ổn định|chính xác)|kiểm thử\s+(?:đạt|thành công)|triển khai\s+thành công|đã deploy|đã đưa lên production)\b")]
     private static partial Regex RuntimeClaim();
 }

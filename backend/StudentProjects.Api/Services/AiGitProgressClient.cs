@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace StudentProjects.Api.Services;
 
@@ -11,18 +12,18 @@ public sealed partial class AiGitProgressClient(HttpClient http, IConfiguration 
 
     // Version the analysis key so the same commit pair can be re-analyzed without
     // deleting prior reports. Model remains the real Ollama model for inference.
-    public string AnalysisKey => Model + "|gp-web-v5.2";
+    public string AnalysisKey => Model + "|gp-web-v5.4";
 
     public Task<WordComparisonResult> CompareWordAsync(IReadOnlyList<WordReportLine> claims,
         IReadOnlyList<WordEvidence> evidence, CancellationToken ct) =>
-        CompareClaimsAsync(claims, evidence, milestone: false, ct);
+        CompareWordCorpusAsync(claims, evidence, ct);
 
     public Task<WordComparisonResult> CompareMilestoneAsync(IReadOnlyList<WordReportLine> claims,
         IReadOnlyList<WordEvidence> evidence, CancellationToken ct) =>
         CompareMilestoneCorpusAsync(claims, evidence, ct);
 
     private async Task<WordComparisonResult> CompareClaimsAsync(IReadOnlyList<WordReportLine> claims,
-        IReadOnlyList<WordEvidence> evidence, bool milestone, CancellationToken ct, bool applyMilestoneGuard = true)
+        IReadOnlyList<WordEvidence> evidence, bool milestone, CancellationToken ct, bool applyMilestoneGuard = true, int wordEvidenceLimit = 4)
     {
         using var schema = JsonDocument.Parse("""
             {"type":"object","additionalProperties":false,"required":["items"],"properties":{
@@ -32,9 +33,8 @@ public sealed partial class AiGitProgressClient(HttpClient http, IConfiguration 
                   "evidenceIds":{"type":"array","maxItems":4,"items":{"type":"integer"}}
             }}}}}
             """);
-        var maxEvidence = milestone ? 24 : 4;
+        var maxEvidence = milestone ? 24 : wordEvidenceLimit;
         var schemaText = schema.RootElement.GetRawText().Replace("\"maxItems\":4", "\"maxItems\":" + maxEvidence);
-        using var effectiveSchema = JsonDocument.Parse(schemaText);
         var result = new List<WordComparisonRow>();
         var json = new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
         foreach (var batch in claims.Chunk(4))
@@ -55,11 +55,18 @@ public sealed partial class AiGitProgressClient(HttpClient http, IConfiguration 
                 Ví dụ MapPost repositories và MapGet repositories chỉ chứng minh thao tác repository. Tuyến được bảo vệ không chứng minh ứng dụng có luồng đăng nhập hoặc đủ ba vai trò.
                 Yêu cầu xem commit và nhánh cần bằng chứng cho cả hai. Yêu cầu giao diện và API cần trích cả hai phía.
                 """ : "") + "\n" + JsonSerializer.Serialize(new { claims = batch, evidence }, json);
-            if (milestone) prompt = prompt.Replace("1 đến 4 ID", "1 đến 24 ID");
+            if (maxEvidence != 4) prompt = prompt.Replace("1 đến 4 ID", $"1 đến {maxEvidence} ID");
+            var requestSchema = JsonNode.Parse(schemaText)!;
+            if (!milestone)
+            {
+                var items = requestSchema["properties"]!["items"]!;
+                items["minItems"] = batch.Length; items["maxItems"] = batch.Length;
+                items["items"]!["properties"]!["id"]!["enum"] = JsonSerializer.SerializeToNode(batch.Select(c => c.Id));
+            }
             var payload = JsonSerializer.Serialize(new
             {
-                model = Model, prompt, stream = false, format = effectiveSchema.RootElement,
-                options = new { temperature = 0, num_predict = milestone ? 1600 : 650, num_ctx = 16384 }
+                model = Model, prompt, stream = false, format = requestSchema,
+                options = new { temperature = 0, num_predict = milestone || maxEvidence > 4 ? 2000 : 650, num_ctx = 16384 }
             });
             using var requestTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             if (http.Timeout != Timeout.InfiniteTimeSpan) requestTimeout.CancelAfter(http.Timeout);
@@ -288,10 +295,12 @@ public sealed partial class AiGitProgressClient(HttpClient http, IConfiguration 
             var batch = evidence.Skip(start).Take(BatchSize).ToArray();
             reports.Add(await AnalyzeFeatureReportBatchAsync(batch, context, ct));
         }
-        var items = GitProgressFeatureReport.Merge(reports.SelectMany(x => x.Items).ToArray());
+        var merged = GitProgressFeatureReport.Merge(reports.SelectMany(x => x.Items).ToArray());
+        var items = merged.Where(x => x.Verification?.Level != "red").ToArray();
         return new ProgressAiFeatureReportResult(items, reports.Sum(x => x.RawItems),
             reports.Sum(x => x.ParsedItems), reports.Sum(x => x.RejectedEvidence),
-            items.Count > 0 ? "accepted" : reports.All(x => x.Status == "empty") ? "empty" : "filtered");
+            items.Length > 0 ? "accepted" : reports.All(x => x.Status == "empty") ? "empty" : "filtered")
+        { NeedsReview = reports.SelectMany(x => x.NeedsReview).Concat(merged.Where(x => x.Verification?.Level == "red")).ToArray() };
     }
 
     private async Task<ProgressAiFeatureReportResult> AnalyzeFeatureReportBatchAsync(

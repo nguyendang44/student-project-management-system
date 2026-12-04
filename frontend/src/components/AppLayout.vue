@@ -17,7 +17,7 @@ const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
 const groups = computed(() => {
-  const visible = modules.filter(m => auth.role && m.roles.includes(auth.role))
+  const visible = modules.filter(m => m.navigation !== false && auth.role && m.roles.includes(auth.role))
   return [...new Set(visible.map(m => m.group))].map(name => ({ name, items: visible.filter(m => m.group === name) }))
 })
 async function signOut() {
@@ -32,7 +32,7 @@ async function signOut() {
       <RouterLink to="/dashboard" class="brand"><span class="brand-mark">SP</span><span><strong>StudentProjects</strong><small>Management system</small></span></RouterLink>
       <div class="sidebar-scroll"><nav v-for="group in groups" :key="group.name" :aria-label="group.name" class="nav-group">
         <p class="nav-title">{{ group.name }}</p>
-        <RouterLink v-for="item in group.items" :key="item.id" :to="item.path" class="nav-link">{{ item.title }}</RouterLink>
+        <RouterLink v-for="item in group.items" :key="item.id" :to="item.path" class="nav-link" :class="{ 'router-link-active': item.id === 'ai' && route.path === '/git-progress' }">{{ item.title }}</RouterLink>
       </nav></div>
       <div class="sidebar-footer"><span class="version-tag">TOPIC MANAGEMENT v0.5</span><p>Auth, User Management, Topic Management dùng API thật; module còn lại là skeleton</p></div>
     </aside>
