@@ -4,6 +4,7 @@ export interface WeeklyReport {
   id: string; projectId: string; studentUserId: string; gitProgressRunId: string | null
   title: string; weekStart: string; weekEnd: string; summary: string
   fileName: string; fileSize: number; createdAt: string
+  canDelete?: boolean; hasComparison?: boolean | null
   lastComparisonId?: string | null; lastComparisonScore?: number | null; lastComparedAt?: string | null
 }
 export const weeklyReportsApi = {
@@ -15,6 +16,7 @@ export const weeklyReportsApi = {
     body.append('file', file)
     return request<WeeklyReport>(`/v11/projects/${projectId}/weekly-reports`, { method: 'POST', body })
   },
+  remove: (id: string) => request<void>(`/v11/weekly-reports/${id}`, { method: 'DELETE' }),
   file: (id: string, signal?: AbortSignal) => requestFile(`/v11/weekly-reports/${id}/file`, signal),
 }
 

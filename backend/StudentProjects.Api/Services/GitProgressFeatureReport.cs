@@ -478,7 +478,9 @@ public static partial class GitProgressFeatureReport
         features.GroupBy(x => Regex.Replace(x.Name, @"[^\p{L}\p{N}]+", " ").Trim(),
                 StringComparer.OrdinalIgnoreCase)
             .Select(g => CreateFeature(g.First().Name, g.First().Summary,
-                g.SelectMany(x => x.Steps).DistinctBy(x => x.Detail).Take(16).ToArray(),
+                g.SelectMany(x => x.Steps).GroupBy(s => s.Detail)
+                    .Select(steps => new ProgressFeatureReportStep(steps.Key,
+                        steps.SelectMany(s => s.Citations).DistinctBy(c => (c.File, c.Evidence)).ToArray())).ToArray(),
                 g.SelectMany(x => x.UnverifiedSteps).Where(detail => !g.SelectMany(x => x.Steps).Any(step => step.Detail == detail)).Distinct().ToArray()))
             .ToArray();
 
@@ -604,13 +606,13 @@ public static partial class GitProgressFeatureReport
         var result = new List<ProgressEvidenceReference>();
         // Preserve substantially more evidence; the model receives it in small
         // batches, never one giant prompt. Any remaining cap is reported.
-        const int MaxEvidence = 1000;
-        for (var offset = 0; result.Count < MaxEvidence; offset++)
+        var maxEvidence = all.Length;
+        for (var offset = 0; result.Count < maxEvidence; offset++)
         {
             var added = false;
             foreach (var group in perFile)
             {
-                if (offset >= group.Length || result.Count >= MaxEvidence) continue;
+                if (offset >= group.Length || result.Count >= maxEvidence) continue;
                 result.Add(group[offset]);
                 added = true;
             }

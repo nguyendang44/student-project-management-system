@@ -84,6 +84,26 @@ public sealed class WordComparisonHistoryTests
         using var scope=app.Services.CreateScope();Assert.Single(await scope.ServiceProvider.GetRequiredService<WeeklyReportsDbContext>().Comparisons.ToListAsync());
     }
     [Fact]
+    public async Task Partial_Git_with_valid_evidence_can_compare_save_and_reload_with_a_scope_warning()
+    {
+        var t=await Setup();using var app=t.App;using var teacher=t.Teacher;
+        using(var scope=app.Services.CreateScope()){
+            var db=scope.ServiceProvider.GetRequiredService<StudentProjectsDbContext>();
+            var run=await db.GitProgressRuns.SingleAsync(r=>r.Id==t.Run);run.PartialCoverage=true;
+            var rows=JsonSerializer.Deserialize<List<JsonElement>>(run.EvidenceJson)!;
+            var d=new ProgressReportDiagnostics(44,0,0,0,0,new(0,0,0,0,0,0,0),0,0,0,0,"grouping-incomplete",CoverageStatus:"partial",TruncatedBatches:26);
+            run.EvidenceJson=GitProgressDiagnostics.Write(rows.Select(r=>(object)r).ToArray(),d);await db.SaveChangesAsync();
+        }
+        var selection=await Identify(teacher,t.Run,t.Bytes,t.Weekly);
+        var receipt=await Compare(teacher,t.Run,selection);
+        var saved=await teacher.PostAsJsonAsync("/api/v1/v11/word-comparisons",new{selectionToken=selection.SelectionToken,receipts=new[]{receipt}});
+        Assert.Equal(HttpStatusCode.OK,saved.StatusCode);
+        using var row=JsonDocument.Parse(await saved.Content.ReadAsStringAsync());var id=row.RootElement.GetProperty("id").GetGuid();
+        using var reloaded=JsonDocument.Parse(await teacher.GetStringAsync($"/api/v1/v11/word-comparisons/{id}"));
+        Assert.Equal(100m,reloaded.RootElement.GetProperty("result").GetProperty("score").GetDecimal());
+        Assert.Equal(GitProgressCoverage.WordScopeWarning,reloaded.RootElement.GetProperty("result").GetProperty("gitCoverageWarning").GetString());
+    }
+    [Fact]
     public async Task A_new_completed_comparison_preserves_the_previous_snapshot_and_zero_percent_is_saved()
     {
         var t=await Setup();using var app=t.App;using var teacher=t.Teacher;
@@ -130,6 +150,17 @@ public sealed class WordComparisonHistoryTests
         using var form=new MultipartFormDataContent{{new ByteArrayContent(Word("Changed report")),"file","Different.docx"},{new StringContent(t.Weekly.ToString()),"weeklyReportId"}};
         Assert.Equal(HttpStatusCode.BadRequest,(await teacher.PostAsync($"/api/v1/v11/progress/{t.Run}/word-identify",form)).StatusCode);Assert.Equal(0,t.Model.Calls);
         await Identify(teacher,t.Run,t.Bytes,t.Weekly);using var scope=app.Services.CreateScope();Assert.Empty(await scope.ServiceProvider.GetRequiredService<WeeklyReportsDbContext>().Comparisons.ToListAsync());
+    }
+    [Fact]
+    public async Task A_comparison_cannot_create_new_history_after_the_student_deleted_the_unassessed_submission()
+    {
+        var t=await Setup();using var app=t.App;using var teacher=t.Teacher;
+        var selection=await Identify(teacher,t.Run,t.Bytes,t.Weekly);var proof=await Compare(teacher,t.Run,selection);
+        using var owner=await WeeklyReportsIntegrationTests.Login(app,"owner");
+        Assert.Equal(HttpStatusCode.NoContent,(await owner.DeleteAsync($"/api/v1/v11/weekly-reports/{t.Weekly}")).StatusCode);
+        var response=await teacher.PostAsJsonAsync("/api/v1/v11/word-comparisons",new{selectionToken=selection.SelectionToken,receipts=new[]{proof}});
+        Assert.Equal(HttpStatusCode.Conflict,response.StatusCode);
+        using var scope=app.Services.CreateScope();Assert.Empty(await scope.ServiceProvider.GetRequiredService<WeeklyReportsDbContext>().Comparisons.ToListAsync());
     }
     [Fact]
     public void Expiration_and_receipt_purpose_are_enforced()

@@ -116,6 +116,9 @@ builder.Services.AddHttpClient<AiGitProgressClient>(client =>
     client.BaseAddress = new Uri("http://127.0.0.1:11434/");
     client.Timeout = TimeSpan.FromMinutes(10);
 }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddScoped<GitProgressScheduleProcessor>();
+builder.Services.AddHostedService<GitProgressScheduleWorker>();
 builder.Services.AddHostedService<GitProgressWorker>();
 builder.Services.AddHostedService<MilestoneAutoAssessmentWorker>();
 

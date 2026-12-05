@@ -77,7 +77,7 @@ public sealed class GitProgressEvidenceIdTests
         Assert.Equal(evidence.Evidence, groupingEvidence.Evidence);
         Assert.Equal(evidence.Description, groupingEvidence.ValidatedDescription);
         Assert.Contains("L1", responder.LastPrompt);
-        Assert.Contains("|gp-web-v5.2", client.AnalysisKey);
+        Assert.Contains("|gp-web-v5.5", client.AnalysisKey);
         Assert.Equal("qwen2.5-coder:7b", client.Model);
     }
 
@@ -99,7 +99,7 @@ public sealed class GitProgressEvidenceIdTests
     }
 
     [Fact]
-    public async Task Grouping_excludes_rejected_observations_even_when_the_diff_id_is_real()
+    public async Task Grouping_excludes_rejected_observation_text_but_keeps_actual_safe_diff_code()
     {
         const string patch = """
             +app.MapGet("/health", () => "ok");
@@ -115,13 +115,16 @@ public sealed class GitProgressEvidenceIdTests
         var result = await client.AnalyzeAsync(diff, CancellationToken.None);
         Assert.Equal(2, result.CandidateCount);
         var evidence = GitProgressFeatureReport.BuildEvidence(result.FeatureEvidence!, []);
-        Assert.Contains("/health", Assert.Single(evidence.Items).Evidence);
+        Assert.Equal(2, evidence.Items.Count);
+        Assert.Contains(evidence.Items, item => item.Evidence.Contains("/health"));
+        Assert.Null(evidence.Items.Single(item => item.Evidence.Contains("CreateProject")).ValidatedDescription);
 
         await client.AnalyzeFeatureReportAsync(evidence.Items, null, CancellationToken.None);
 
         Assert.Contains("observation", responder.LastPrompt);
         Assert.Contains("/health", responder.LastPrompt);
-        Assert.DoesNotContain("CreateProject", responder.LastPrompt);
+        Assert.Contains("CreateProject", responder.LastPrompt);
+        Assert.DoesNotContain("Đã hoàn thành và triển khai thành công", responder.LastPrompt);
     }
 
     [Fact]

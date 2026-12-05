@@ -50,7 +50,7 @@ public static partial class GitProgressFeatureReport
             return Result("red", "Tên hoặc mô tả nhóm không được các dòng Git trích dẫn hỗ trợ.", [], ["Đối chiếu lại đối tượng và hành động trong nhận xét."]);
         var text = NormalizeVerification(positive);
         var code = NormalizeVerification(string.Join("\n", valid.Select(c => c.Evidence[1..])));
-        var missing = feature.UnverifiedSteps.ToList();
+        var missing = feature.UnverifiedSteps.Where(detail => !IsOptionalVerificationRequirement(detail, feature.Name)).ToList();
         if (valid.Length != feature.Citations.DistinctBy(c => (c.File, c.Evidence)).Count())
             missing.Add("Một số trích dẫn không hợp lệ hoặc không thuộc dữ liệu đã gửi.");
         foreach (var step in feature.Steps)
@@ -68,7 +68,7 @@ public static partial class GitProgressFeatureReport
             return Result("yellow", "Mới có khai báo, giao diện đơn lẻ, mã kiểm thử hoặc cấu hình; chưa đủ căn cứ cho xử lý chức năng.", supported,
                 missing.Append("Cần mã xử lý cụ thể; mã kiểm thử không phải kết quả chạy test."));
 
-        // Require evidence for each named action. Unrecognized feature descriptions remain yellow.
+        // Require evidence for each named action. Missing specialized rules alone do not downgrade verified behavior.
         var gates = new List<(string Pattern, string Description)>();
         void Need(string pattern, string description) => gates.Add((pattern, description));
         bool Has(string pattern) => Regex.IsMatch(text, pattern, RegexOptions.CultureInvariant);
@@ -100,6 +100,9 @@ public static partial class GitProgressFeatureReport
             foreach (var role in new[] { ("sinh vien", "student"), ("giang vien", "lecturer"), ("quan tri vien", "admin") })
                 if (Has(role.Item1)) Need(@"\b" + role.Item2 + @"\b", "Bằng chứng cho vai trò " + role.Item1 + ".");
         }
+        if (Has(@"cau truc (?:du an|ung dung)|kien truc|architecture") &&
+            !Regex.IsMatch(code, @"namespace|\b(?:class|interface)\b|addscoped|addcontrollers|createapp|createrouter|projectreference"))
+            missing.Add("Chưa có mã thể hiện thay đổi cấu trúc hoặc kiến trúc ứng dụng theo mô tả.");
         if (Has(@"quan ly (?:du an|do an)"))
         {
             Need(@"db\.projects\.(?:add|remove|update)|projectapi\.(?:create|update|remove)\(", "Thao tác quản lý dự án; projectId trong API khác chưa đủ.");
@@ -134,7 +137,6 @@ public static partial class GitProgressFeatureReport
         if (behavior.Length == 0)
             return Result("yellow", "Mới có khai báo hoặc giao diện đơn lẻ; chưa đủ căn cứ cho xử lý chức năng.", supported,
                 missing.Append("Cần mã xử lý cụ thể trong phạm vi chức năng."));
-        if (gates.Count == 0) missing.Add("Chưa có quy tắc đối chiếu đủ cụ thể để tự xác minh toàn bộ mô tả này.");
         if (missing.Count > 0)
             return Result("yellow", "Có dòng mã liên quan nhưng một số bước hoặc điều kiện vẫn cần kiểm tra thêm.", supported, missing);
         return Result("green", "Có mã xử lý cụ thể và các bước được đối chiếu trong phạm vi mô tả. Chưa xác minh chạy thực tế; chưa có kết quả chạy test để xác nhận pass.", supported, []);

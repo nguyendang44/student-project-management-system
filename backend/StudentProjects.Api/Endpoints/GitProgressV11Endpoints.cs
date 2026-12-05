@@ -12,18 +12,19 @@ namespace StudentProjects.Api.Endpoints;
 
 public static class GitProgressV11Endpoints
 {
-    public sealed record StartInput(string? BaseSha, string? HeadSha);
+    public sealed record StartInput(string? BaseSha, string? HeadSha, bool Force = false, Guid? ResumeRunId = null);
     public sealed record WordClaimsInput(IReadOnlyList<WordReportLine>? Claims);
     public sealed record WordFunctionsInput(IReadOnlyList<WordFunctionInput>? Functions, string? SelectionToken = null);
 
     public static void MapGitProgressV11Endpoints(this IEndpointRouteBuilder app)
     {
         app.MapWordComparisonHistoryEndpoints();
+        app.MapGitProgressScheduleEndpoints();
         var api = app.MapGroup("/api/v1/v11").RequireAuthorization(p => p.RequireRole("Student", "Lecturer", "Admin"));
-        api.MapPost("/repositories/{id:guid}/progress", Start).RequireRateLimiting("analysis-start");
+        api.MapPost("/repositories/{id:guid}/progress", Start).RequireAuthorization(p => p.RequireRole("Lecturer", "Admin")).RequireRateLimiting("analysis-start");
         api.MapGet("/repositories/{id:guid}/progress", List);
-        api.MapGet("/progress/{id:guid}", Get);
-        api.MapDelete("/progress/{id:guid}", RemoveFailed);
+        api.MapGet("/progress/{id:guid}", Get).RequireAuthorization(p => p.RequireRole("Lecturer", "Admin"));
+        api.MapDelete("/progress/{id:guid}", RemoveFailed).RequireAuthorization(p => p.RequireRole("Lecturer", "Admin"));
         api.MapPost("/progress/{id:guid}/word-preview", PreviewWord)
             .RequireAuthorization(p => p.RequireRole("Lecturer")).RequireRateLimiting("word-comparison");
         api.MapPost("/progress/{id:guid}/word-functions-comparison", CompareWordFunctions)
@@ -44,6 +45,8 @@ public static class GitProgressV11Endpoints
         var assigned = await db.Projects.AnyAsync(x => x.Id == run.ProjectId && x.LecturerUserId == Actor(user), ct);
         if (!assigned) return Results.Forbid();
         if (run.Status != "COMPLETED") return Results.Conflict(new { message = "Chờ báo cáo Git hoàn tất rồi đối chiếu." });
+        if (!GitProgressCoverage.HasWordEvidence(run.EvidenceJson))
+            return Results.Conflict(new { message = GitProgressCoverage.NoWordEvidence });
 
         const int maxRequest = GitProgressWordComparison.MaxFileBytes + 16 * 1024;
         if (request.HttpContext.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit)
@@ -81,7 +84,7 @@ public static class GitProgressV11Endpoints
                 var claims = f.SourceIds.Select(id => new WordReportLine(id, source[id].Text, source[id].Section, source[id].Location)).ToArray();
                 results.AddRange((await ai.CompareWordFunctionsAsync([new(f.Id, f.Title, claims)], evidence, ct)).Items);
             }
-            return Results.Ok(GitProgressWordComparison.Score(results));
+            return Results.Ok(GitProgressCoverage.AnnotateWord(GitProgressWordComparison.Score(results), run));
         }
         catch (InvalidDataException ex) { return Results.Json(new { message = ex.Message }, statusCode: 502); }
         catch (Exception ex) when (!ct.IsCancellationRequested &&
@@ -98,6 +101,8 @@ public static class GitProgressV11Endpoints
         if (run is null) return Results.NotFound();
         if (!await db.Projects.AnyAsync(p => p.Id == run.ProjectId && p.LecturerUserId == Actor(user), ct)) return Results.Forbid();
         if (run.Status != "COMPLETED") return Results.Conflict(new { message = "Chọn báo cáo Git đã hoàn tất để đối chiếu Word." });
+        if (!GitProgressCoverage.HasWordEvidence(run.EvidenceJson))
+            return Results.Conflict(new { message = GitProgressCoverage.NoWordEvidence });
         const int maxRequest = GitProgressWordComparison.MaxFileBytes + 16 * 1024;
         if (request.HttpContext.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit) limit.MaxRequestBodySize = maxRequest;
         if (request.ContentLength > maxRequest || !request.HasFormContentType)
@@ -144,6 +149,8 @@ public static class GitProgressV11Endpoints
         if (run is null) return Results.NotFound();
         if (!await db.Projects.AnyAsync(p => p.Id == run.ProjectId && p.LecturerUserId == Actor(user), ct)) return Results.Forbid();
         if (run.Status != "COMPLETED") return Results.Conflict(new { message = "Chọn báo cáo Git đã hoàn tất." });
+        if (!GitProgressCoverage.HasWordEvidence(run.EvidenceJson))
+            return Results.Conflict(new { message = GitProgressCoverage.NoWordEvidence });
         const int maxRequest = 16 * 1024 * 1024;
         if (request.HttpContext.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit) limit.MaxRequestBodySize = maxRequest;
         if (request.ContentLength > maxRequest) return Results.BadRequest(new { message = "Nội dung chức năng vượt giới hạn." });
@@ -167,11 +174,11 @@ public static class GitProgressV11Endpoints
         try {
             var evidence = GitProgressWordComparison.ReadEvidence(run.EvidenceJson, complete: true, source: run);
             if (evidence.Count == 0) return Results.Conflict(new { message = "Báo cáo Git chưa có bằng chứng hợp lệ." });
-            var result = await ai.CompareWordFunctionsAsync(functions, evidence, ct);
+            var result = GitProgressCoverage.AnnotateWord(await ai.CompareWordFunctionsAsync(functions, evidence, ct), run);
             if (ticket is null) return Results.Ok(result);
             var receipt = new WordResultReceipt(ticket.Id, ticket.RunId, ticket.ActorId, ticket.FileHash,
                 ticket.Rule, ticket.ExpiresAt, result.Items.Single());
-            return Results.Ok(new { result.Score, result.Full, result.Partial, result.Missing, result.Items,
+            return Results.Ok(new { result.Score, result.Full, result.Partial, result.Missing, result.Items, result.GitCoverageWarning,
                 proof = WordComparisonProofs.Sign(receipt, "function", config) });
         }
         catch (InvalidDataException e) { return Results.Json(new { message = e.Message }, statusCode: 502); }
@@ -186,6 +193,8 @@ public static class GitProgressV11Endpoints
         if (run is null) return Results.NotFound();
         if (!await db.Projects.AnyAsync(p => p.Id == run.ProjectId && p.LecturerUserId == Actor(user), ct)) return Results.Forbid();
         if (run.Status != "COMPLETED") return Results.Conflict(new { message = "Chờ báo cáo Git hoàn tất rồi đối chiếu." });
+        if (!GitProgressCoverage.HasWordEvidence(run.EvidenceJson))
+            return Results.Conflict(new { message = GitProgressCoverage.NoWordEvidence });
         const int maxRequest = GitProgressWordComparison.MaxFileBytes + 16 * 1024;
         if (request.HttpContext.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit) limit.MaxRequestBodySize = maxRequest;
         if (request.ContentLength > maxRequest || !request.HasFormContentType)
@@ -211,6 +220,8 @@ public static class GitProgressV11Endpoints
         if (run is null) return Results.NotFound();
         if (!await db.Projects.AnyAsync(p => p.Id == run.ProjectId && p.LecturerUserId == Actor(user), ct)) return Results.Forbid();
         if (run.Status != "COMPLETED") return Results.Conflict(new { message = "Chờ báo cáo Git hoàn tất rồi đối chiếu." });
+        if (!GitProgressCoverage.HasWordEvidence(run.EvidenceJson))
+            return Results.Conflict(new { message = GitProgressCoverage.NoWordEvidence });
         const int maxRequest = 48 * 1024;
         if (request.HttpContext.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit) limit.MaxRequestBodySize = maxRequest;
         if (request.ContentLength > maxRequest) return Results.BadRequest(new { message = "Nội dung lượt đối chiếu vượt giới hạn." });
@@ -225,7 +236,7 @@ public static class GitProgressV11Endpoints
         catch (NotSupportedException) { return Results.BadRequest(new { message = "Gửi các mục Word bằng JSON." }); }
         var evidence = GitProgressWordComparison.ReadEvidence(run.EvidenceJson, complete: true, source: run);
         if (evidence.Count == 0) return Results.Conflict(new { message = "Báo cáo Git chưa có nhóm kèm bằng chứng hợp lệ để đối chiếu." });
-        try { return Results.Ok(await ai.CompareWordAsync(claims, evidence, ct)); }
+        try { return Results.Ok(GitProgressCoverage.AnnotateWord(await ai.CompareWordAsync(claims, evidence, ct), run)); }
         catch (InvalidDataException ex) { return Results.Json(new { message = ex.Message }, statusCode: 502); }
         catch (Exception ex) when (!ct.IsCancellationRequested && ex is HttpRequestException or JsonException or OperationCanceledException)
         { return Results.Json(new { message = "Ollama chưa hoàn tất lượt đối chiếu. Có thể thử lại." }, statusCode: 502); }
@@ -237,7 +248,7 @@ public static class GitProgressV11Endpoints
         (user.IsInRole("Student") && project.StudentUserId == Actor(user)) ||
         (user.IsInRole("Lecturer") && project.LecturerUserId == Actor(user));
     private static bool CanStart(Project project, ClaimsPrincipal user) =>
-        (user.IsInRole("Student") && project.StudentUserId == Actor(user)) ||
+        user.IsInRole("Admin") ||
         (user.IsInRole("Lecturer") && project.LecturerUserId == Actor(user));
     private static async Task<(RepositoryLink? Link, Project? Project)> FindLinkAsync(
         Guid id, StudentProjectsDbContext db, CancellationToken ct)
@@ -261,50 +272,30 @@ public static class GitProgressV11Endpoints
         var before = input!.BaseSha!.ToLowerInvariant();
         var after = input.HeadSha!.ToLowerInvariant();
         if (before == after) return Results.BadRequest(new { message = "Hai commit phải khác nhau." });
-        var existing = await db.GitProgressRuns.FirstOrDefaultAsync(x => x.RepositoryLinkId == id &&
-            x.BaseSha == before && x.HeadSha == after && x.ModelName == ai.AnalysisKey, ct);
-        if (existing is not null)
+        var analysisKey = ai.AnalysisKey;
+        if (!input.Force && input.ResumeRunId is { } resumeId)
         {
-            // Retry incomplete AI while leaving persisted Git evidence intact until the worker saves.
-            var diagnostics = GitProgressDiagnostics.Read(existing.EvidenceJson);
-            if (existing.Status == "FAILED" || (existing.Status == "COMPLETED" &&
-                (diagnostics?.AnalysisStatus is "timeout" or "connection-error" or "invalid-response" ||
-                 diagnostics?.FeatureReportStatus == "error")))
-            {
-                existing.Status = "PENDING";
-                existing.StartedAt = null;
-                existing.CompletedAt = null;
-                existing.ErrorMessage = null;
-                await db.SaveChangesAsync(ct);
-            }
-            db.AuditEntries.Add(MilestoneAssessmentRequests.CreateComparison(existing.Id, Actor(user)));
-            await db.SaveChangesAsync(ct);
-            return Results.Ok(new { existing.Id, existing.Status, cached = existing.Status == "COMPLETED" });
+            var previous = await db.GitProgressRuns.AsNoTracking().FirstOrDefaultAsync(r => r.Id == resumeId &&
+                r.ProjectId == project.Id && r.RepositoryLinkId == id && r.BaseSha == before && r.HeadSha == after, ct);
+            if (previous is null) return Results.NotFound();
+            if (!previous.ModelName.StartsWith(ai.AnalysisKey, StringComparison.Ordinal))
+                return Results.Conflict(new { message = "Báo cáo dùng phiên bản phân tích cũ. Bấm Phân tích tiến độ để chạy mới." });
+            analysisKey = previous.ModelName;
         }
-        var run = new GitProgressRun
-        {
-            ProjectId = project.Id, RepositoryLinkId = id, RequestedByUserId = Actor(user),
-            BaseSha = before, HeadSha = after, ModelName = ai.AnalysisKey
-        };
-        db.GitProgressRuns.Add(run);
-        var assessmentRequest = MilestoneAssessmentRequests.CreateComparison(run.Id, Actor(user));
-        db.AuditEntries.Add(assessmentRequest);
+        var queued = await GitProgressQueue.PrepareAsync(db, project.Id, id, Actor(user), before, after, analysisKey, ct, input.Force);
         try { await db.SaveChangesAsync(ct); }
         catch (DbUpdateException)
         {
-            // Concurrent requests are deduplicated by the unique index.
+            db.ChangeTracker.Clear();
             var duplicate = await db.GitProgressRuns.AsNoTracking().FirstOrDefaultAsync(x =>
-                x.RepositoryLinkId == id && x.BaseSha == before && x.HeadSha == after && x.ModelName == ai.AnalysisKey, ct);
-            if (duplicate is not null)
-            {
-                db.Entry(run).State = EntityState.Detached;
-                db.Entry(assessmentRequest).State = EntityState.Detached;
-                db.AuditEntries.Add(MilestoneAssessmentRequests.CreateComparison(duplicate.Id, Actor(user)));
-                await db.SaveChangesAsync(ct);
-                return Results.Ok(new { duplicate.Id, duplicate.Status, cached = duplicate.Status == "COMPLETED" });
-            }
-            throw;
+                x.RepositoryLinkId == id && x.BaseSha == before && x.HeadSha == after && x.ModelName == queued.Run.ModelName, ct);
+            if (duplicate is null) throw;
+            db.AuditEntries.Add(MilestoneAssessmentRequests.CreateComparison(duplicate.Id, Actor(user)));
+            await db.SaveChangesAsync(ct);
+            return Results.Ok(new { duplicate.Id, duplicate.Status, cached = duplicate.Status == "COMPLETED" });
         }
+        var run = queued.Run;
+        if (!queued.Created) return Results.Ok(new { run.Id, run.Status, cached = run.Status == "COMPLETED" });
         return Results.Accepted($"/api/v1/v11/progress/{run.Id}", new { run.Id, run.Status, cached = false });
     }
 
@@ -317,15 +308,18 @@ public static class GitProgressV11Endpoints
         var rows = await db.GitProgressRuns.AsNoTracking().Where(x => x.RepositoryLinkId == id)
             .Select(x => new GitProgressRun { Id = x.Id, ProjectId = x.ProjectId, RepositoryLinkId = x.RepositoryLinkId,
                 BaseSha = x.BaseSha, HeadSha = x.HeadSha, ModelName = x.ModelName, Status = x.Status,
-                TotalCommits = x.TotalCommits, TotalFiles = x.TotalFiles, CreatedAt = x.CreatedAt, CompletedAt = x.CompletedAt })
+                TotalCommits = x.TotalCommits, TotalFiles = x.TotalFiles, CreatedAt = x.CreatedAt, CompletedAt = x.CompletedAt,
+                PartialCoverage = x.PartialCoverage, EvidenceJson = x.EvidenceJson, Summary = x.Summary })
             .ToListAsync(ct);
         var runs = GitProgressRunHistory.Latest(rows).Take(40).Select(x => new { x.Id, x.BaseSha, x.HeadSha,
-            x.ModelName, x.Status, x.TotalCommits, x.TotalFiles, x.CreatedAt, x.CompletedAt });
+            x.ModelName, x.Status, x.TotalCommits, x.TotalFiles, x.CreatedAt, x.CompletedAt,
+            partialCoverage = GitProgressCoverage.IsIncomplete(x),
+            filteredLines = GitProgressCoverage.DiagnosticsFor(x)?.SkippedLines ?? 0 });
         return Results.Ok(runs);
     }
 
     private static async Task<IResult> RemoveFailed(Guid id, ClaimsPrincipal user,
-        StudentProjectsDbContext db, CancellationToken ct)
+        StudentProjectsDbContext db, WeeklyReportsDbContext weekly, CancellationToken ct)
     {
         var existing = await db.GitProgressRuns.AsNoTracking().SingleOrDefaultAsync(r => r.Id == id, ct);
         if (existing is null) return Results.NotFound();
@@ -339,11 +333,20 @@ public static class GitProgressV11Endpoints
                 $"SELECT * FROM dbo.GitProgressRuns WITH (UPDLOCK, HOLDLOCK) WHERE Id = {id}").SingleOrDefaultAsync(ct);
         if (run is null) return Results.NotFound();
         if (!GitProgressRunHistory.CanRemove(run))
-            return Results.Conflict(new { message = "Chỉ được xóa báo cáo FAILED. Báo cáo đang chạy hoặc hoàn tất được giữ lại." });
+            return Results.Conflict(new { message = "Chỉ được xóa kết quả đã kết thúc. Hãy đợi báo cáo đang chờ hoặc đang chạy xử lý xong." });
         if (await db.MilestoneCriterionAssessments.AnyAsync(a => a.GitProgressRunId == id, ct))
             return Results.Conflict(new { message = "Báo cáo đang được dùng trong lịch sử đánh giá Milestone nên không thể xóa." });
+        if (await weekly.Comparisons.AnyAsync(c => c.GitProgressRunId == id, ct))
+            return Results.Conflict(new { message = "Kết quả đang được dùng trong Lịch sử đối chiếu Word. Hãy xóa các lượt đối chiếu tham chiếu trước." });
+        if (await weekly.Reports.AnyAsync(w => w.GitProgressRunId == id, ct))
+            return Results.Conflict(new { message = "Báo cáo tuần đang tham chiếu kết quả Git này nên chưa thể xóa." });
+        if (await db.GuidanceSessions.AnyAsync(g => g.GitProgressRunId == id, ct))
+            return Results.Conflict(new { message = "Nhật ký hướng dẫn đang tham chiếu kết quả Git này nên chưa thể xóa." });
+        // Schedules keep provenance; completed schedule rows must not reference a deleted run.
+        if (await db.GitProgressSchedules.AnyAsync(g => g.GitProgressRunId == id || g.SourceRunId == id, ct))
+            return Results.Conflict(new { message = "Lịch hẹn phân tích đang tham chiếu kết quả Git này nên chưa thể xóa." });
         db.GitProgressRuns.Remove(run);
-        db.AuditEntries.Add(new AuditEntry { ActorUserId = Actor(user), Action = "GIT_PROGRESS_FAILED_REMOVED",
+        db.AuditEntries.Add(new AuditEntry { ActorUserId = Actor(user), Action = "GIT_PROGRESS_REPORT_REMOVED",
             EntityName = "GitProgressRun", EntityId = id });
         try { await db.SaveChangesAsync(ct); }
         catch (DbUpdateException)
@@ -363,9 +366,10 @@ public static class GitProgressV11Endpoints
             .Select(x => x.RepositoryUrl).FirstOrDefaultAsync(ct);
         return Results.Ok(new { run.Id, run.ProjectId, run.RepositoryLinkId, run.BaseSha, run.HeadSha,
             run.ModelName, run.Status, run.TotalCommits, run.TotalFiles, run.Additions, run.Deletions,
-            run.SentFiles, run.PartialCoverage, run.Summary, run.FilesJson,
-            evidenceJson = GitProgressDiagnostics.PublicEvidence(run.EvidenceJson),
-            aiDiagnostics = GitProgressDiagnostics.Read(run.EvidenceJson),
+            run.SentFiles, partialCoverage = GitProgressCoverage.IsIncomplete(run),
+            summary = GitProgressCoverage.SummaryFor(run), run.FilesJson,
+            evidenceJson = GitProgressFeatureReport.RefreshVerification(GitProgressDiagnostics.PublicEvidence(run.EvidenceJson)),
+            aiDiagnostics = GitProgressCoverage.DiagnosticsFor(run),
             run.ErrorMessage, run.CreatedAt, run.StartedAt, run.CompletedAt, repositoryUrl = url });
     }
 }

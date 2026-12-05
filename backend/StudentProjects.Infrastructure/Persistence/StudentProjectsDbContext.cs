@@ -28,6 +28,7 @@ public sealed class StudentProjectsDbContext(DbContextOptions<StudentProjectsDbC
     public DbSet<RepositoryLink> Repositories => Set<RepositoryLink>();
     public DbSet<CodeAnalysisReport> CodeAnalysisReports => Set<CodeAnalysisReport>();
     public DbSet<CodeAnalysisRun> CodeAnalysisRuns => Set<CodeAnalysisRun>();
+    public DbSet<GitProgressSchedule> GitProgressSchedules => Set<GitProgressSchedule>();
     public DbSet<GitProgressRun> GitProgressRuns => Set<GitProgressRun>();
     public DbSet<MilestoneCriterion> MilestoneCriteria => Set<MilestoneCriterion>();
     public DbSet<MilestoneCriterionAssessment> MilestoneCriterionAssessments => Set<MilestoneCriterionAssessment>();
@@ -248,6 +249,26 @@ public sealed class StudentProjectsDbContext(DbContextOptions<StudentProjectsDbC
             e.HasIndex(x => new { x.ProjectId, x.CreatedAt });
         });
         // V011_GIT_PROGRESS: separate table; CodeAnalysisRuns and prior migrations unchanged.
+        modelBuilder.Entity<GitProgressSchedule>(e =>
+        {
+            e.Property(x => x.Mode).HasMaxLength(8).IsRequired();
+            e.Property(x => x.LastOutcome).HasMaxLength(24).IsRequired();
+            e.Property(x => x.Status).HasMaxLength(24).IsRequired();
+            e.Property(x => x.BaseSha).HasMaxLength(40).IsRequired();
+            e.Property(x => x.HeadSha).HasMaxLength(40).IsRequired();
+            e.Property(x => x.Branch).HasMaxLength(200).IsRequired();
+            e.Property(x => x.Message).HasMaxLength(1000).IsRequired();
+            e.Property(x => x.ConcurrencyStamp).IsConcurrencyToken();
+            e.HasOne<Project>().WithMany().HasForeignKey(x => x.ProjectId).OnDelete(onDelete);
+            e.HasOne<RepositoryLink>().WithMany().HasForeignKey(x => x.RepositoryLinkId).OnDelete(onDelete);
+            e.HasOne<User>().WithMany().HasForeignKey(x => x.RequestedByUserId).OnDelete(onDelete);
+            e.HasOne<GitProgressRun>().WithMany().HasForeignKey(x => x.SourceRunId).OnDelete(onDelete);
+            e.HasOne<GitProgressRun>().WithMany().HasForeignKey(x => x.GitProgressRunId).OnDelete(onDelete);
+            e.HasIndex(x => new { x.Status, x.ScheduledAt });
+            e.HasIndex(x => new { x.ProjectId, x.RepositoryLinkId, x.Mode }).IsUnique()
+                .HasFilter("[Status] IN ('PENDING','DISPATCHING','QUEUED')");
+            e.HasIndex(x => new { x.ProjectId, x.CreatedAt });
+        });
         modelBuilder.Entity<GitProgressRun>(e =>
         {
             e.Property(x => x.BaseSha).HasMaxLength(40).IsRequired();
@@ -305,6 +326,7 @@ public sealed class StudentProjectsDbContext(DbContextOptions<StudentProjectsDbC
 
         modelBuilder.Entity<GuidanceSession>(e =>
         {
+            e.Property(x => x.Title).HasMaxLength(200).IsRequired();
             e.Property(x => x.Questions).HasMaxLength(4000).IsRequired();
             e.Property(x => x.ReviewStatus).HasMaxLength(24).IsRequired();
             e.Property(x => x.UpdatedAt).IsConcurrencyToken();

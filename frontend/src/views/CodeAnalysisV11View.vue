@@ -1,21 +1,37 @@
 <script setup lang="ts">
+import { incompleteGit, INCOMPLETE_GIT_MESSAGE } from '../features/gitProgress/gitProgress.coverage'
+import ListSearch from '../components/ListSearch.vue'
+import { useListSearch } from '../composables/useListSearch'
 import { computed, ref, watch } from 'vue'
+import { useAuthStore } from '../stores/auth'
 import GitProgressVerificationPanel from '../components/GitProgressVerificationPanel.vue'
 import GitProgressVerificationFilter from '../components/GitProgressVerificationFilter.vue'
 import { isReview, matchesVerification, verificationCounts, type VerificationFilter } from '../features/gitProgress/gitProgress.verification'
-import type { GitProgressEvidence } from '../features/gitProgress/gitProgress.api'
+import type { GitProgressEvidence, GitProgressEvidenceCitation } from '../features/gitProgress/gitProgress.api'
 import { useIntegrationContext } from '../features/integration/integration.context'
 
+const auth = useAuthStore()
 const { project, projectId, repositories, repositoryId, reports, reportId, report,
   loading, repositoriesLoading, reportLoading, reportsLoading, error, reloadReports } = useIntegrationContext()
+function hasGitLine(value: unknown): value is GitProgressEvidenceCitation {
+  if (!value || typeof value !== 'object') return false
+  const citation = value as Partial<GitProgressEvidenceCitation>
+  return typeof citation.file === 'string' && citation.file.trim().length > 0 &&
+    typeof citation.evidence === 'string' && citation.evidence.trim().length > 0
+}
 const reportItems = computed<GitProgressEvidence[]>(() => {
   try {
     const items: unknown = JSON.parse(report.value?.evidenceJson || '[]')
     if (!Array.isArray(items)) return []
-    return items.filter((item): item is GitProgressEvidence => item && typeof item === 'object' &&
-      typeof item.title === 'string' && item.title.trim().length > 0 &&
-      ['ai-feature-report', 'diff-feature-report', 'diff-work-report', 'feature-rule', 'verification-review'].includes(item.source) &&
-      (isReview(item) || Array.isArray(item.citations) && item.citations.length > 0))
+    return items.flatMap((item): GitProgressEvidence[] => {
+      if (!item || typeof item !== 'object' || typeof item.title !== 'string' || !item.title.trim() ||
+        !['ai-feature-report', 'diff-feature-report', 'diff-work-report', 'feature-rule', 'verification-review'].includes(item.source)) return []
+      // This tab shows only observations with an actual nonempty Git citation.
+      // Keep the saved report and the two-commit comparison screen unchanged.
+      const citations: GitProgressEvidenceCitation[] = Array.isArray(item.citations) ? item.citations.filter(hasGitLine) : []
+      if (!citations.length && hasGitLine(item)) citations.push({ file: item.file, evidence: item.evidence })
+      return citations.length ? [{ ...item, citations }] : []
+    })
   } catch { return [] }
 })
 const verificationFilter = ref<VerificationFilter>('all')
@@ -24,10 +40,12 @@ const features = computed(() => reportItems.value.filter(item => !isReview(item)
 const visibleFeatures = computed(() => features.value.filter(item => matchesVerification(item, verificationFilter.value)))
 const reviews = computed(() => reportItems.value.filter(item => isReview(item) && matchesVerification(item, verificationFilter.value)))
 const verificationTotals = computed(() => verificationCounts(reportItems.value))
+
+const { listQuery, canSearch, filterList } = useListSearch(true)
 </script>
 
 <template>
-  <section class="analysis-v11">
+  <section v-if="auth.role !== 'Student'" class="analysis-v11">
     <header>
       <h3>Kết quả phân tích AI</h3>
       <p><RouterLink :to="{ path: '/git-progress', query: { projectId, repositoryId } }">Phân tích tiến độ giữa hai commit →</RouterLink></p>
@@ -44,7 +62,7 @@ const verificationTotals = computed(() => verificationCounts(reportItems.value))
       <label v-if="reports.length">Cặp commit đã phân tích
         <select v-model="reportId" :disabled="reportLoading || reportsLoading">
           <option v-for="item in reports" :key="item.id" :value="item.id">
-            {{ item.baseSha.slice(0, 8) }} → {{ item.headSha.slice(0, 8) }} · {{ item.modelName }}
+            {{ item.baseSha.slice(0, 8) }} → {{ item.headSha.slice(0, 8) }} · {{ item.modelName.split('|run:')[0] }}
           </option>
         </select>
       </label>
@@ -56,12 +74,13 @@ const verificationTotals = computed(() => verificationCounts(reportItems.value))
       </p>
     <div class="analysis-content">
       <section v-if="report" class="features">
+        <p v-if="incompleteGit(report)" class="alert" role="alert">{{ INCOMPLETE_GIT_MESSAGE }}</p>
         <h3>Các chức năng có bằng chứng từ Git ({{ features.length }})</h3>
         <p class="context">{{ project?.topicTitle }} · {{ report.baseSha.slice(0, 8) }} → {{ report.headSha.slice(0, 8) }}</p>
         <p v-if="!features.length">Báo cáo đã chọn chưa có nhóm chức năng kèm trích dẫn.</p>
-        <GitProgressVerificationFilter v-model="verificationFilter" :counts="verificationTotals" />
+        <ListSearch v-if="canSearch" v-model="listQuery" :items="reportItems" label="Tìm kiếm chức năng AI" /><GitProgressVerificationFilter v-model="verificationFilter" :counts="verificationTotals" />
         <p v-if="!visibleFeatures.length && !reviews.length">Không có nhóm ở mức xác minh đã chọn.</p>
-        <article v-for="(item, index) in visibleFeatures" :key="item.featureId || item.factId || index" class="feature">
+        <article v-for="(item, index) in filterList(visibleFeatures)" :key="item.featureId || item.factId || index" class="feature">
           <h4>{{ item.title }}</h4>
           <p>{{ item.description }}</p>
           <GitProgressVerificationPanel :item="item" />
@@ -75,7 +94,7 @@ const verificationTotals = computed(() => verificationCounts(reportItems.value))
         </article>
         <section v-if="reviews.length">
           <h3>Cần kiểm tra lại ({{ reviews.length }})</h3>
-          <article v-for="(item, index) in reviews" :key="item.featureId || index" class="feature">
+          <article v-for="(item, index) in filterList(reviews)" :key="item.featureId || index" class="feature">
             <h4>{{ item.title }}</h4>
             <p><strong>Nhận xét cần đối chiếu lại:</strong> {{ item.description }}</p>
             <GitProgressVerificationPanel :item="item" />

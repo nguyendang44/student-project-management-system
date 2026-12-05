@@ -108,7 +108,7 @@ public sealed class WordAutomaticRecognitionTests
         using (var scope = app.Services.CreateScope()) {
             var db = scope.ServiceProvider.GetRequiredService<StudentProjectsDbContext>();
             var project = await db.Projects.SingleAsync();
-            var run = new StudentProjects.Domain.Entities.GitProgressRun { ProjectId = project.Id, Status = "COMPLETED", EvidenceJson = "[]" };
+            var run = new StudentProjects.Domain.Entities.GitProgressRun { ProjectId = project.Id, Status = "COMPLETED", EvidenceJson = """[{"title":"Xử lý dữ liệu","citations":[{"file":"backend/Code.cs","evidence":"+Work();"}]}]""" };
             db.GitProgressRuns.Add(run); await db.SaveChangesAsync(); runId = run.Id;
         }
         foreach (var login in new[] { "owner", "wrong" }) {

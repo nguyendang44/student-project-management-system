@@ -8,6 +8,9 @@ public sealed class GuidanceSession : Entity
     public Guid ProjectId { get; set; }
     public Guid CreatedByUserId { get; set; }
     public DateTimeOffset MeetingAt { get; set; }
+    public string Title { get; set; } = string.Empty;
+    public Guid? WeeklyReportId { get; set; }
+    public DateTimeOffset? NextActionDeadlineAt { get; set; }
     public string Summary { get; set; } = string.Empty;
     public string Feedback { get; set; } = string.Empty;
     public string NextActions { get; set; } = string.Empty;

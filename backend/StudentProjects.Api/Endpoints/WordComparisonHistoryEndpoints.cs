@@ -10,12 +10,15 @@ namespace StudentProjects.Api.Endpoints;
 
 public static class WordComparisonHistoryEndpoints
 {
+    public sealed record RenameInput(string? Title);
     public sealed record SaveInput(string SelectionToken, IReadOnlyList<string> Receipts);
     public static void MapWordComparisonHistoryEndpoints(this IEndpointRouteBuilder app)
     {
         var api = app.MapGroup("/api/v1/v11").RequireAuthorization(p => p.RequireRole("Student", "Lecturer", "Admin"));
         api.MapGet("/projects/{projectId:guid}/word-comparisons", List);
         api.MapGet("/word-comparisons/{id:guid}", Get);
+        api.MapPatch("/word-comparisons/{id:guid}", Rename).RequireAuthorization(p => p.RequireRole("Lecturer", "Admin"));
+        api.MapDelete("/word-comparisons/{id:guid}", Delete).RequireAuthorization(p => p.RequireRole("Lecturer", "Admin"));
         api.MapPost("/word-comparisons", Save).RequireAuthorization(p => p.RequireRole("Lecturer"));
     }
     private static async Task<IResult> List(Guid projectId, ClaimsPrincipal user, StudentProjectsDbContext db,
@@ -24,13 +27,14 @@ public static class WordComparisonHistoryEndpoints
         var project = await db.Projects.AsNoTracking().FirstOrDefaultAsync(p => p.Id == projectId, ct);
         if (project is null) return Results.NotFound();
         if (!WeeklyReportRules.CanRead(project, user)) return Results.Forbid();
+        var canDelete = user.IsInRole("Admin") || user.IsInRole("Lecturer") && project.LecturerUserId == WeeklyReportRules.Actor(user);
         try {
             var query = weekly.Comparisons.AsNoTracking().Where(c => c.ProjectId == projectId);
             var total = await query.CountAsync(ct);
             var items = await query.OrderByDescending(c => c.CompletedAt).ThenByDescending(c => c.Id).Take(100)
-                .Select(c => new { c.Id, c.ProjectId, c.WeeklyReportId, c.GitProgressRunId, c.FileName,
+                .Select(c => new { c.Id, c.ProjectId, c.WeeklyReportId, c.GitProgressRunId, c.FileName, c.Title,
                     c.ActorName, c.BaseSha, c.HeadSha, c.ModelName, c.RuleVersion, c.CreatedAt, c.CompletedAt,
-                    c.Score, c.Full, c.Partial, c.Missing }).ToListAsync(ct);
+                    c.Score, c.Full, c.Partial, c.Missing, canDelete, canRename = canDelete }).ToListAsync(ct);
             return Results.Ok(new { items, total });
         }
         catch (DbException) { return SchemaMissing(); }
@@ -43,8 +47,9 @@ public static class WordComparisonHistoryEndpoints
             if (projectId is null) return Results.NotFound();
             var project = await db.Projects.AsNoTracking().FirstOrDefaultAsync(p => p.Id == projectId, ct);
             if (project is null || !WeeklyReportRules.CanRead(project, user)) return Results.Forbid();
-            var row = await weekly.Comparisons.AsNoTracking().SingleAsync(c => c.Id == id, ct);
-            return Results.Ok(new { row.Id, row.ProjectId, row.WeeklyReportId, row.FileName, row.FileHash,
+            var row = await weekly.Comparisons.AsNoTracking().FirstOrDefaultAsync(c => c.Id == id, ct);
+            if (row is null) return Results.NotFound();
+            return Results.Ok(new { row.Id, row.ProjectId, row.WeeklyReportId, row.FileName, row.Title, row.FileHash,
                 row.ActorName, row.GitProgressRunId, row.BaseSha, row.HeadSha, row.ModelName, row.RuleVersion,
                 row.CreatedAt, row.CompletedAt, row.Score, row.Full, row.Partial, row.Missing,
                 selection = JsonSerializer.Deserialize<WordFunctionSelection>(row.SelectionJson, WordComparisonProofs.Json),
@@ -52,6 +57,55 @@ public static class WordComparisonHistoryEndpoints
         }
         catch (DbException) { return SchemaMissing(); }
     }
+    private static async Task<IResult> Rename(Guid id, RenameInput input, ClaimsPrincipal user, StudentProjectsDbContext db,
+        WeeklyReportsDbContext weekly, CancellationToken ct)
+    {
+        var title = input.Title?.Trim();
+        if (string.IsNullOrWhiteSpace(title) || title.Length > 200 || title.Any(char.IsControl))
+            return Results.BadRequest(new { message = "Tên kết quả phải có từ 1 đến 200 ký tự, không chứa ký tự điều khiển." });
+        try {
+            var metadata = await weekly.Comparisons.AsNoTracking().Where(c => c.Id == id)
+                .Select(c => new { c.ProjectId }).FirstOrDefaultAsync(ct);
+            if (metadata is null) return Results.NotFound();
+            var project = await db.Projects.AsNoTracking().FirstOrDefaultAsync(p => p.Id == metadata.ProjectId, ct);
+            if (project is null || !user.IsInRole("Admin") &&
+                (!user.IsInRole("Lecturer") || project.LecturerUserId != WeeklyReportRules.Actor(user)))
+                return Results.Forbid();
+            // Only the display title is mutable; never overwrite the saved evidence or score.
+            var row = new WordComparisonHistory { Id = id, Title = title };
+            weekly.Attach(row);
+            weekly.Entry(row).Property(c => c.Title).IsModified = true;
+            await weekly.SaveChangesAsync(ct);
+            return Results.Ok(new { row.Id, row.Title });
+        }
+        catch (DbUpdateConcurrencyException) { return Results.NotFound(); }
+        catch (Exception e) when (e is DbException or DbUpdateException) { return SchemaMissing(); }
+    }
+
+    private static async Task<IResult> Delete(Guid id, ClaimsPrincipal user, StudentProjectsDbContext db,
+        WeeklyReportsDbContext weekly, CancellationToken ct)
+    {
+        try {
+            // Authorize using metadata; never load the Word/result JSON just to delete a snapshot.
+            var projectId = await weekly.Comparisons.AsNoTracking().Where(c => c.Id == id)
+                .Select(c => (Guid?)c.ProjectId).FirstOrDefaultAsync(ct);
+            if (projectId is null) return Results.NotFound();
+            var project = await db.Projects.AsNoTracking().FirstOrDefaultAsync(p => p.Id == projectId, ct);
+            if (project is null || !user.IsInRole("Admin") &&
+                (!user.IsInRole("Lecturer") || project.LecturerUserId != WeeklyReportRules.Actor(user)))
+                return Results.Forbid();
+            weekly.Comparisons.Remove(new WordComparisonHistory { Id = id });
+            await weekly.SaveChangesAsync(ct);
+            // Latest percentage and student file-delete eligibility are derived from
+            // remaining comparisons on the next GET. The original Word is untouched.
+            return Results.NoContent();
+        }
+        catch (DbUpdateConcurrencyException) { return Results.NotFound(); }
+        catch (Exception e) when (e is DbException or DbUpdateException) {
+            return Results.Json(new { message = "Chưa xóa được kết quả đối chiếu. Hãy làm mới lịch sử và thử lại; kiểm tra database nếu lỗi tiếp tục." }, statusCode: 409);
+        }
+    }
+
     private static async Task<IResult> Save(HttpRequest request, ClaimsPrincipal user, StudentProjectsDbContext db,
         WeeklyReportsDbContext weekly, IConfiguration config, CancellationToken ct)
     {
@@ -71,9 +125,16 @@ public static class WordComparisonHistoryEndpoints
         if (project is null || project.LecturerUserId != WeeklyReportRules.Actor(user)) return Results.Forbid();
         if (!await db.GitProgressRuns.AnyAsync(r => r.Id == ticket.RunId && r.ProjectId == ticket.ProjectId && r.Status == "COMPLETED", ct))
             return Results.Conflict(new { message = "Báo cáo Git không còn hợp lệ để lưu kết quả." });
+        var gitReport = await db.GitProgressRuns.AsNoTracking().SingleAsync(r => r.Id == ticket.RunId, ct);
+        if (!GitProgressCoverage.HasWordEvidence(gitReport.EvidenceJson))
+            return Results.Conflict(new { message = GitProgressCoverage.NoWordEvidence });
+        result = GitProgressCoverage.AnnotateWord(result, gitReport);
         try {
             var existing = await weekly.Comparisons.AsNoTracking().FirstOrDefaultAsync(c => c.Id == ticket.Id, ct);
             if (existing is not null) return Results.Ok(new { existing.Id, existing.Score, existing.CompletedAt });
+            if (ticket.WeeklyReportId is Guid weeklyId && !await weekly.Reports.AsNoTracking()
+                .AnyAsync(w => w.Id == weeklyId && w.ProjectId == ticket.ProjectId, ct))
+                return Results.Conflict(new { message = "Bản Word đã bị xóa. Chưa lưu kết quả mới; hãy chọn lại bản nộp đang có." });
             var row = new WordComparisonHistory { Id = ticket.Id, ProjectId = ticket.ProjectId, WeeklyReportId = ticket.WeeklyReportId,
                 GitProgressRunId = ticket.RunId, ActorUserId = ticket.ActorId,
                 ActorName = await db.Users.Where(u => u.Id == ticket.ActorId).Select(u => u.FullName).FirstAsync(ct),
@@ -89,6 +150,8 @@ public static class WordComparisonHistoryEndpoints
                 weekly.Entry(row).State = EntityState.Detached;
                 var saved = await weekly.Comparisons.AsNoTracking().FirstOrDefaultAsync(c => c.Id == ticket.Id, ct);
                 if (saved is not null) return Results.Ok(new { saved.Id, saved.Score, saved.CompletedAt });
+                if (ticket.WeeklyReportId is Guid removed && !await weekly.Reports.AsNoTracking().AnyAsync(w => w.Id == removed, ct))
+                    return Results.Conflict(new { message = "Bản Word vừa bị xóa. Chưa lưu kết quả mới; hãy chọn lại bản nộp đang có." });
                 throw;
             }
             return Results.Ok(new { row.Id, row.Score, row.CompletedAt });

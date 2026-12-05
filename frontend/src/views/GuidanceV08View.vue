@@ -1,205 +1,163 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { HttpError } from '../api/client'
 import { useAuthStore } from '../stores/auth'
+import { useListSearch } from '../composables/useListSearch'
 import { v08Api, type ProjectOptionV08, type GuidanceV08, type GuidanceContextV08 } from '../features/v08/v08.api'
-import { formatDateTimeV08 } from '../features/v08/v08DateTime'
-const auth = useAuthStore()
-const route = useRoute()
-const projects = ref<ProjectOptionV08[]>([])
-const projectId = ref('')
-const entries = ref<GuidanceV08[]>([])
-const context = ref<GuidanceContextV08 | null>(null)
-const error = ref('')
-const success = ref('')
-const busy = ref(false)
-const loading = ref(false)
-const editingId = ref('')
-const editingVersion = ref('')
-const reviewingId = ref('')
-const reviewVersion = ref('')
-const taskVersion = ref('')
-const taskEntryId = ref('')
-const reviewDraft = ref({ feedback: '', nextActions: '' })
-const taskDraft = ref({ milestoneId: '', title: '', acceptanceCriteria: '', points: 10, day: '' })
-let loadSequence = 0
-function meetingParts(value = new Date().toISOString()) {
-  const parts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Ho_Chi_Minh',
-    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(value))
-  const part = (type: string) => parts.find(p => p.type === type)?.value ?? ''
-  return { day: `${part('year')}-${part('month')}-${part('day')}`, hour: part('hour'), minute: part('minute') }
+import { guidanceDate as fmt, guidanceStatus as state, guidanceLabels as labels, guidanceTitle as title, meetingFields, meetingIso } from '../features/v08/guidancePresentation'
+import { weeklyReportsApi } from '../features/integration/weeklyReports.api'
+const auth=useAuthStore(), route=useRoute()
+const projects=ref<ProjectOptionV08[]>([]), projectId=ref(''), entries=ref<GuidanceV08[]>([]), context=ref<GuidanceContextV08|null>(null)
+const tab=ref<'write'|'history'>('history'), statusFilter=ref('all'), selectedId=ref('')
+const error=ref(''), success=ref(''), loading=ref(false), projectsLoading=ref(true), busy=ref(false), downloading=ref(false)
+const selectedProject=computed(()=>projects.value.find(p=>p.id===projectId.value))
+const isStudent=computed(()=>auth.role==='Student'), isLecturer=computed(()=>auth.role==='Lecturer')
+const writable=computed(()=>!!context.value?.canWrite&&auth.role!=='Admin')
+const active=computed(()=>entries.value.find(e=>e.id===selectedId.value))
+const {listQuery,canSearch,matches}=useListSearch(true)
+const filtered=computed(()=>entries.value.filter(e=>(statusFilter.value==='all'||state(e)===statusFilter.value)&&matches({...e,statusText:labels[state(e)],student:selectedProject.value?.studentName})))
+const stats=computed(()=>context.value?.stats??{total:entries.value.length,pending:entries.value.filter(e=>state(e)==='PENDING').length,lastMeetingAt:entries.value.find(e=>Date.parse(e.meetingAt)<=Date.now())?.meetingAt??null})
+const emptyForm=()=>({title:'',...meetingFields(),summary:'',questions:'',milestoneId:'',gitProgressRunId:'',weeklyReportId:''})
+const form=ref(emptyForm()),editingId=ref(''),editingVersion=ref('')
+const baseline=ref(JSON.stringify(form.value))
+const dirty=computed(()=>JSON.stringify(form.value)!==baseline.value)
+const review=ref({feedback:'',nextActions:'',date:''}),reviewVersion=ref(''),reviewEntry=ref('')
+const reviewBaseline=ref('')
+const reviewDirty=computed(()=>JSON.stringify(review.value)!==reviewBaseline.value)
+const draftAvailable=ref(false),draftError=ref('')
+const draftKey=(actor=auth.currentUser?.userId,project=projectId.value)=>actor&&project?`studentprojects.guidance.draft.v1:${actor}:${project}`:''
+const hasContent=()=>!![form.value.title,form.value.summary,form.value.questions].some(x=>x.trim())
+const taskForm=ref({milestoneId:'',title:'',acceptanceCriteria:'',points:10,date:''})
+let lastIncoming='',disposed=false,sequence=0,request:AbortController|undefined,projectRequest:AbortController|undefined
+function clearForm(){form.value=emptyForm();editingId.value='';editingVersion.value='';baseline.value=JSON.stringify(form.value)}
+function probeDraft(){try{draftAvailable.value=!!localStorage.getItem(draftKey())}catch{draftAvailable.value=false}}
+function storeDraft(key=draftKey(),quiet=false){
+ if(!key||!hasContent()||!writable.value)return false
+ try{localStorage.setItem(key,JSON.stringify({v:1,form:form.value,entryId:editingId.value,version:editingVersion.value}));draftAvailable.value=true;if(!quiet)success.value='Đã lưu nháp trên thiết bị này. Giảng viên chưa nhận được nhật ký.';return true}
+ catch{draftError.value='Không lưu được nháp trên thiết bị. Sao chép nội dung trước khi rời trang.';return false}
 }
-const newForm = () => ({ ...meetingParts(), summary: '', questions: '', feedback: '', nextActions: '', milestoneId: '', gitProgressRunId: '' })
-const form = ref(newForm())
-const hours = Array.from({length:24}, (_,i) => String(i).padStart(2,'0'))
-const minutes = Array.from({length:60}, (_,i) => String(i).padStart(2,'0'))
-const selected = computed(() => projects.value.find(p => p.id === projectId.value))
-const canWrite = computed(() => !!context.value?.canWrite && !loading.value && auth.role !== 'Admin')
-const previousActions = computed(() => entries.value.find(e => e.status === 'CONFIRMED' && e.nextActions.trim()))
-const fmt = formatDateTimeV08
-const stateName = (status: string) => ({ PENDING: 'Chờ xác nhận', CHANGES_REQUESTED: 'Cần sửa', CONFIRMED: 'Đã xác nhận' }[status] ?? status)
-const failure = (e: unknown) => e instanceof HttpError ? e.payload?.message ?? `API lỗi (${e.status})` : e instanceof Error ? e.message : 'Không thể xử lý yêu cầu.'
-function resetForm() { form.value = newForm(); editingId.value = ''; editingVersion.value = '' }
-async function loadProjects() {
-  try {
-    projects.value = await v08Api.projects()
-    const incoming = typeof route.query.projectId === 'string' ? route.query.projectId : ''
-    projectId.value = projects.value.some(p => p.id === incoming) ? incoming : projects.value[0]?.id ?? ''
-  } catch (e) { error.value = failure(e) }
+function restoreDraft(){
+ try{const value=JSON.parse(localStorage.getItem(draftKey())||'null'),fields=['title','date','time','summary','questions','milestoneId','gitProgressRunId','weeklyReportId'] as const
+  if(value?.v!==1||!value.form||!fields.every(k=>typeof value.form[k]==='string'&&value.form[k].length<5000))throw Error('Bản nháp không hợp lệ.')
+  const entry=value.entryId?entries.value.find(e=>e.id===value.entryId):null
+  if(value.entryId&&(!entry||!canEdit(entry)||entry.updatedAt!==value.version))throw Error('Nhật ký gốc đã thay đổi hoặc không còn được sửa. Bản nháp vẫn được giữ trên thiết bị; kiểm tra nhật ký hiện tại trước khi gửi.')
+  form.value=Object.fromEntries(fields.map(k=>[k,value.form[k]])) as ReturnType<typeof emptyForm>
+  editingId.value=entry?.id??'';editingVersion.value=entry?.updatedAt??'';tab.value='write';success.value='Đã mở bản nháp. Kiểm tra nội dung trước khi gửi.';draftError.value=''
+ }catch(e){draftError.value=e instanceof Error?e.message:'Không mở được bản nháp.'}
 }
-async function load() {
-  const sequence = ++loadSequence, id = projectId.value
-  if (!id) { entries.value = []; context.value = null; return }
-  loading.value = true
-  try {
-    const [journal, options] = await Promise.all([v08Api.guidance(id), v08Api.guidanceContext(id)])
-    if (sequence !== loadSequence || id !== projectId.value) return
-    entries.value = journal; context.value = options; error.value = ''
-    await focusNotifiedEntry()
-  } catch (e) { if (sequence === loadSequence) error.value = failure(e) }
-  finally { if (sequence === loadSequence) loading.value = false }
+function deleteDraft(){try{localStorage.removeItem(draftKey());draftAvailable.value=false;draftError.value='';success.value='Đã xóa bản nháp trên thiết bị.'}catch{draftError.value='Không xóa được bản nháp.'}}
+function canEdit(e:GuidanceV08){return isStudent.value&&writable.value&&e.createdByUserId===auth.currentUser?.userId&&state(e)!=='CONFIRMED'}
+function setReview(e:GuidanceV08|undefined){review.value={feedback:e?.feedback??'',nextActions:e?.nextActions??'',date:e?.nextActionDeadlineAt?meetingFields(e.nextActionDeadlineAt).date:''};reviewVersion.value=e?.updatedAt??'';reviewEntry.value=e?.id??'';reviewBaseline.value=JSON.stringify(review.value);taskForm.value={milestoneId:e?.milestoneId??'',title:e?.nextActions.slice(0,200)??'',acceptanceCriteria:'',points:10,date:review.value.date}}
+function pick(e:GuidanceV08){if(reviewDirty.value&&reviewEntry.value!==e.id&&!window.confirm('Bỏ các góp ý chưa lưu để mở nhật ký khác?'))return;selectedId.value=e.id;setReview(e)}
+function edit(e:GuidanceV08){if(!canEdit(e))return;if(dirty.value&&hasContent())storeDraft();form.value={title:e.title??'',...meetingFields(e.meetingAt),summary:e.summary,questions:e.questions??'',milestoneId:e.milestoneId??'',gitProgressRunId:e.gitProgressRunId??'',weeklyReportId:e.weeklyReportId??''};editingId.value=e.id;editingVersion.value=e.updatedAt;baseline.value=JSON.stringify(form.value);tab.value='write';error.value=''}
+function keyTab(event:KeyboardEvent){if(['ArrowLeft','ArrowRight','Home','End'].includes(event.key)){event.preventDefault();tab.value=event.key==='Home'?'write':event.key==='End'?'history':tab.value==='write'?'history':'write';void nextTick(()=>document.getElementById('guidance-tab-'+tab.value)?.focus())}}
+async function focusIncoming(){const id=typeof route.query.entryId==='string'?route.query.entryId:'',entry=entries.value.find(e=>e.id===id);if(!entry||lastIncoming===id)return;lastIncoming=id;tab.value='history';statusFilter.value='all';listQuery.value='';selectedId.value=entry.id;setReview(entry);await nextTick();document.getElementById('guidance-detail')?.scrollIntoView({block:'nearest',behavior:'smooth'})}
+async function load(){
+ request?.abort();const req=new AbortController(),seq=++sequence,id=projectId.value,actor=auth.currentUser?.userId;request=req
+ if(!id){entries.value=[];context.value=null;return}loading.value=true;error.value=''
+ const [list,ctx]=await Promise.allSettled([v08Api.guidance(id,req.signal,typeof route.query.entryId==='string'?route.query.entryId:undefined),v08Api.guidanceContext(id,req.signal)])
+ if(disposed||seq!==sequence||id!==projectId.value||actor!==auth.currentUser?.userId)return
+ loading.value=false
+ if(list.status==='fulfilled'){entries.value=list.value;if(!entries.value.some(e=>e.id===selectedId.value))selectedId.value=entries.value[0]?.id??'';if(!reviewDirty.value||reviewEntry.value!==selectedId.value)setReview(active.value)}
+ else if(!req.signal.aborted){error.value=list.reason instanceof Error?list.reason.message:'Không tải được nhật ký.';if(list.reason instanceof HttpError&&[401,403,404].includes(list.reason.status)){entries.value=[];selectedId.value='';setReview(undefined)}}
+ if(ctx.status==='fulfilled')context.value=ctx.value
+ else{context.value=null;if(!req.signal.aborted)error.value='Không tải được thông tin ghi và nhận xét nhật ký. Hãy làm mới. '+(ctx.reason instanceof Error?ctx.reason.message:'')}
+ if(!error.value)await focusIncoming()
 }
-async function focusNotifiedEntry() {
-  const id = typeof route.query.entryId === 'string' ? route.query.entryId : ''
-  if (!id || !entries.value.some(entry => entry.id === id)) return
-  await nextTick()
-  document.getElementById('guidance-entry-' + id)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+async function loadProjects(){projectRequest?.abort();const req=new AbortController();projectRequest=req;projectsLoading.value=true
+ try{const rows=await v08Api.projects();if(disposed||req.signal.aborted)return;projects.value=rows;const incoming=typeof route.query.projectId==='string'?route.query.projectId:'';projectId.value=rows.some(p=>p.id===incoming)?incoming:rows[0]?.id??''}
+ catch(e){if(!disposed)error.value=e instanceof Error?e.message:'Không tải được danh sách đồ án.'}finally{if(!disposed)projectsLoading.value=false}}
+function validReferences(){const c=context.value,f=form.value;return !!c&&(!f.milestoneId||c.milestones.some(m=>m.id===f.milestoneId))&&(!f.gitProgressRunId||c.reports.some(r=>r.id===f.gitProgressRunId))&&(!f.weeklyReportId||c.weeklyReports?.some(w=>w.id===f.weeklyReportId))}
+async function save(){
+ if(busy.value||!writable.value)return
+ const f=form.value,iso=meetingIso(f.date,f.time)
+ if(!iso||!f.title.trim()||!f.summary.trim()){error.value='Nhập tên buổi hướng dẫn, ngày giờ hợp lệ và việc đã thực hiện.';return}
+ if(!validReferences()){error.value='Tài liệu hoặc Milestone đã thay đổi. Hãy chọn lại trong danh sách hiện tại.';return}
+ const id=projectId.value,actor=auth.currentUser?.userId,key=draftKey();busy.value=true;error.value='';success.value=''
+ try{const body={title:f.title.trim(),meetingAt:iso,summary:f.summary.trim(),questions:f.questions.trim(),milestoneId:f.milestoneId||null,gitProgressRunId:f.gitProgressRunId||null,weeklyReportId:f.weeklyReportId||null,expectedUpdatedAt:editingVersion.value||undefined}
+  const result=editingId.value?await v08Api.updateGuidance(editingId.value,body):await v08Api.createGuidance(id,body)
+  if(disposed||id!==projectId.value||actor!==auth.currentUser?.userId)return
+  try{localStorage.removeItem(key)}catch{};draftAvailable.value=false;clearForm();selectedId.value=result.id;tab.value='history';success.value='Đã gửi nhật ký để giảng viên xem và phản hồi.';await load()
+ }catch(e){if(!disposed&&id===projectId.value)error.value=(e instanceof Error?e.message:'Không gửi được nhật ký.')+' Nội dung bạn nhập vẫn được giữ.'}finally{if(!disposed)busy.value=false}
 }
-async function save() {
-  if (busy.value || !canWrite.value) return
-  const f = form.value
-  const instant = new Date(`${f.day}T${f.hour}:${f.minute}:00+07:00`)
-  if (!f.summary.trim() || !Number.isFinite(instant.getTime()) || meetingParts(instant.toISOString()).day !== f.day) {
-    error.value = 'Nhập ngày giờ hợp lệ và nội dung báo cáo.'; return
-  }
-  busy.value = true; error.value = ''; success.value = ''
-  try {
-    const body = { meetingAt: instant.toISOString(), summary: f.summary, questions: f.questions,
-      milestoneId: f.milestoneId || null, gitProgressRunId: f.gitProgressRunId || null,
-      ...(editingId.value ? { expectedUpdatedAt: editingVersion.value } : {}),
-      ...(auth.role === 'Lecturer' ? { feedback: f.feedback, nextActions: f.nextActions } : {}) }
-    if (editingId.value) await v08Api.updateGuidance(editingId.value, body)
-    else await v08Api.createGuidance(projectId.value, body)
-    resetForm(); success.value = 'Đã gửi nhật ký để giảng viên xem và xác nhận.'
-    await load()
-  } catch (e) { error.value = failure(e) }
-  finally { busy.value = false }
+async function reviewEntrySave(confirm:boolean){
+ const e=active.value;if(!e||!isLecturer.value||!writable.value||state(e)==='CONFIRMED'||busy.value)return
+ if(!confirm&&!review.value.feedback.trim()){error.value='Ghi lý do hoặc nội dung cần bổ sung trước khi gửi yêu cầu.';return}
+ if(review.value.date&&!review.value.nextActions.trim()){error.value='Nhập công việc tiếp theo trước khi đặt hạn hoàn thành.';return}
+ const id=projectId.value,actor=auth.currentUser?.userId;busy.value=true;error.value='';success.value=''
+ try{await v08Api.reviewGuidance(e.id,{confirm,feedback:review.value.feedback,nextActions:review.value.nextActions,expectedUpdatedAt:reviewVersion.value,nextActionDeadlineAt:review.value.date?meetingIso(review.value.date,'23:59'):null})
+  if(disposed||id!==projectId.value||actor!==auth.currentUser?.userId)return
+  reviewBaseline.value=JSON.stringify(review.value);success.value=confirm?'Đã xác nhận nhật ký. Điểm Milestone không thay đổi.':'Đã gửi yêu cầu bổ sung.';await load();setReview(active.value)
+ }catch(err){if(!disposed&&id===projectId.value){error.value=(err instanceof Error?err.message:'Không lưu được phản hồi.')+' Góp ý chưa lưu được giữ lại.';if(err instanceof HttpError&&err.status===409)await load()}}finally{if(!disposed)busy.value=false}
 }
-function edit(entry: GuidanceV08) {
-  editingId.value = entry.id; editingVersion.value = entry.updatedAt
-  form.value = { ...newForm(), ...meetingParts(entry.meetingAt), summary: entry.summary, questions: entry.questions,
-    milestoneId: entry.milestoneId ?? '', gitProgressRunId: entry.gitProgressRunId ?? '' }
-  document.getElementById('guidance-editor')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-}
-function openReview(entry: GuidanceV08) {
-  reviewingId.value = entry.id; reviewVersion.value = entry.updatedAt
-  reviewDraft.value = { feedback: entry.feedback, nextActions: entry.nextActions }
-}
-async function review(entry: GuidanceV08, confirm: boolean) {
-  if (busy.value || !canWrite.value) return
-  if (!confirm && !reviewDraft.value.feedback.trim()) { error.value = 'Nhập góp ý để sinh viên biết nội dung cần sửa.'; return }
-  busy.value = true; error.value = ''; success.value = ''
-  try {
-    await v08Api.reviewGuidance(entry.id, { ...reviewDraft.value, confirm, expectedUpdatedAt: reviewVersion.value })
-    reviewingId.value = ''; success.value = confirm ? 'Đã xác nhận buổi hướng dẫn. Không thay đổi điểm Milestone.' : 'Đã gửi yêu cầu sửa nhật ký cho sinh viên.'
-    await load()
-  } catch (e) { error.value = failure(e) }
-  finally { busy.value = false }
-}
-function openTask(entry: GuidanceV08) {
-  taskEntryId.value = entry.id; taskVersion.value = entry.updatedAt
-  taskDraft.value = { milestoneId: entry.milestoneId ?? '', title: entry.nextActions.trim().split('\n')[0].slice(0,200), acceptanceCriteria: entry.nextActions.trim().slice(0,250), points: 10, day: '' }
-}
-async function addTask(entry: GuidanceV08) {
-  if (busy.value || !canWrite.value) return
-  const f = taskDraft.value
-  if (!f.milestoneId || !f.title.trim() || !f.acceptanceCriteria.trim()) { error.value = 'Chọn Milestone, nhập tên và điều kiện đạt.'; return }
-  busy.value = true; error.value = ''; success.value = ''
-  try {
-    await v08Api.guidanceTask(entry.id, { milestoneId: f.milestoneId, title: f.title, acceptanceCriteria: f.acceptanceCriteria,
-      points: f.points, deadlineAt: f.day ? new Date(`${f.day}T23:59:59.999+07:00`).toISOString() : null, expectedUpdatedAt: taskVersion.value })
-    taskEntryId.value = ''; success.value = 'Đã thêm đầu việc vào Milestone. Đầu việc mới chưa có điểm hoàn thành.'
-    await load()
-  } catch (e) { error.value = failure(e) }
-  finally { busy.value = false }
-}
-watch(projectId, () => { resetForm(); reviewingId.value = ''; taskEntryId.value = ''; entries.value = []; context.value = null; error.value = ''; success.value = ''; void load() })
-watch(() => route.query.projectId, id => { if (typeof id === 'string' && projects.value.some(p => p.id === id)) projectId.value = id })
-watch(() => route.query.entryId, () => { void focusNotifiedEntry() })
-onMounted(loadProjects)
+async function createTask(){const e=active.value,f=taskForm.value;if(!e||busy.value||!writable.value||!isLecturer.value)return
+ if(!f.milestoneId||!f.title.trim()||!f.acceptanceCriteria.trim()){error.value='Chọn Milestone, nhập tên đầu việc và điều kiện đạt.';return}
+ busy.value=true;error.value='';const id=projectId.value
+ try{await v08Api.guidanceTask(e.id,{milestoneId:f.milestoneId,title:f.title,acceptanceCriteria:f.acceptanceCriteria,points:Number(f.points),deadlineAt:f.date?meetingIso(f.date,'23:59'):null,expectedUpdatedAt:e.updatedAt});if(disposed||id!==projectId.value)return;success.value='Đã tạo đầu việc chưa hoàn thành. Chưa cộng điểm Milestone.';await load()}
+ catch(err){if(!disposed&&id===projectId.value)error.value=err instanceof Error?err.message:'Không tạo được đầu việc.'}finally{if(!disposed)busy.value=false}}
+async function downloadWord(e:GuidanceV08){if(!e.weeklyReport||downloading.value)return;const id=projectId.value,actor=auth.currentUser?.userId;downloading.value=true;error.value=''
+ try{const blob=await weeklyReportsApi.file(e.weeklyReport.id);if(disposed||id!==projectId.value||actor!==auth.currentUser?.userId)return;const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=e.weeklyReport.fileName;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)}
+ catch(err){if(!disposed&&id===projectId.value)error.value=err instanceof Error?err.message:'Không tải được Word.'}finally{if(!disposed)downloading.value=false}}
+watch([projectId,()=>auth.currentUser?.userId],async([id,actor],[oldId,oldActor])=>{if(oldId&&actor===oldActor&&dirty.value&&hasContent())storeDraft(draftKey(oldActor,oldId),true);request?.abort();sequence++;lastIncoming='';entries.value=[];context.value=null;selectedId.value='';setReview(undefined);clearForm();error.value='';success.value='';statusFilter.value='all';listQuery.value='';probeDraft();tab.value=isStudent.value&&!route.query.entryId?'write':'history';if(id)await load()})
+watch(filtered,rows=>{if(!reviewDirty.value&&!rows.some(e=>e.id===selectedId.value)){selectedId.value=rows[0]?.id??'';setReview(active.value)}})
+watch(()=>route.query.projectId,id=>{if(typeof id==='string'&&projects.value.some(p=>p.id===id))projectId.value=id})
+watch(()=>route.query.entryId,id=>{if(typeof id==='string'&&!entries.value.some(e=>e.id===id))void load();else void focusIncoming()})
+function preserveDraft(){if(dirty.value&&hasContent())storeDraft(draftKey(),true)}
+onMounted(()=>{void loadProjects();window.addEventListener('pagehide',preserveDraft);window.addEventListener('beforeunload',preserveDraft)})
+onUnmounted(()=>{preserveDraft();window.removeEventListener('pagehide',preserveDraft);window.removeEventListener('beforeunload',preserveDraft);disposed=true;sequence++;request?.abort();projectRequest?.abort()})
 </script>
-
 <template>
-  <section class="journal">
-    <header><span class="eyebrow">ĐỒ ÁN · HƯỚNG DẪN</span><h2>Nhật ký hướng dẫn</h2><p class="muted">Chuẩn bị báo cáo, ghi nhận góp ý và theo dõi công việc sau mỗi buổi gặp.</p></header>
-    <p v-if="error" role="alert" class="notice error">{{ error }}</p>
-    <p v-if="success" role="status" class="notice success">{{ success }}</p>
-    <div class="card">
-      <p v-if="auth.role === 'Student' && projects.length === 1"><strong>Đồ án của bạn</strong><br>{{ selected?.topicTitle }} · {{ selected?.lecturerName }}</p>
-      <label v-else>Chọn đồ án <select v-model="projectId" :disabled="busy"><option value="">Chọn đồ án</option><option v-for="p in projects" :key="p.id" :value="p.id">{{ p.topicTitle }} · {{ p.studentName }} · {{ p.lecturerName }}</option></select></label>
-      <div v-if="entries.length" class="stats"><span>{{ entries.length }} buổi hướng dẫn đã tải</span><span>{{ entries.filter(e => e.status === 'PENDING').length }} chờ xác nhận</span><span>{{ entries.filter(e => e.status === 'CHANGES_REQUESTED').length }} cần sửa</span></div>
-    </div>
-    <p v-if="loading" role="status">Đang tải nhật ký và Milestone…</p>
-    <aside v-if="previousActions" class="card carry-forward"><strong>Công việc từ buổi gần nhất · {{ fmt(previousActions.meetingAt) }}</strong><p class="multiline">{{ previousActions.nextActions }}</p>
-      <RouterLink v-if="previousActions.nextTask" :to="{path:'/progress',query:{projectId,milestoneId:previousActions.nextTask.milestoneId}}">{{ previousActions.nextTask.isDeleted ? 'Đầu việc đã được xóa' : previousActions.nextTask.outcome === 'full' ? 'Đầu việc đã đạt' : 'Đầu việc cần tiếp tục' }} →</RouterLink>
-    </aside>
-    <form v-if="projectId && canWrite" id="guidance-editor" class="card editor" @submit.prevent="save">
-      <div class="card-heading"><h3>{{ editingId ? 'Sửa và gửi lại nhật ký' : 'Chuẩn bị buổi hướng dẫn' }}</h3><span class="badge pending">{{ auth.role === 'Student' ? 'Sinh viên báo cáo' : 'Ghi nhận buổi gặp' }}</span></div>
-      <div class="grid"><label>Ngày gặp <input type="date" required v-model="form.day" :disabled="busy"></label><fieldset class="time-field"><legend>Giờ gặp (24 giờ)</legend><div class="time-selects"><label>Giờ<select v-model="form.hour" :disabled="busy" required><option v-for="h in hours" :key="h" :value="h">{{h}}</option></select></label><label>Phút<select v-model="form.minute" :disabled="busy" required><option v-for="m in minutes" :key="m" :value="m">{{m}}</option></select></label></div></fieldset></div>
-      <div class="grid"><label>Milestone liên quan (tùy chọn)<select v-model="form.milestoneId" :disabled="busy"><option value="">Chưa chọn</option><option v-for="m in context?.milestones" :key="m.id" :value="m.id">{{ m.title }}</option></select></label>
-        <label>Báo cáo Git đính kèm (tùy chọn)<select v-model="form.gitProgressRunId" :disabled="busy"><option value="">Không đính kèm</option><option v-if="form.gitProgressRunId && !context?.reports.some(r => r.id === form.gitProgressRunId)" :value="form.gitProgressRunId">Báo cáo đã đính kèm trước đó</option><option v-for="r in context?.reports" :key="r.id" :value="r.id">{{ r.baseSha.slice(0,8) }} → {{ r.headSha.slice(0,8) }} · {{ r.completedAt ? fmt(r.completedAt) : r.modelName }}</option></select></label></div>
-      <p class="muted">Báo cáo Git là tài liệu tham khảo. Đính kèm hoặc xác nhận nhật ký không tự cộng điểm tiến độ.</p>
-      <label>Việc đã thực hiện <textarea required maxlength="4000" v-model="form.summary" rows="3" :disabled="busy" placeholder="Đã làm gì, kết quả và bằng chứng liên quan…" /></label>
-      <label>Khó khăn và câu hỏi cần hỗ trợ <textarea maxlength="4000" v-model="form.questions" rows="2" :disabled="busy" placeholder="Vấn đề còn vướng hoặc nội dung cần trao đổi…" /></label>
-      <template v-if="auth.role === 'Lecturer' && !editingId"><label>Góp ý của giảng viên <textarea maxlength="4000" v-model="form.feedback" rows="2" :disabled="busy" /></label><label>Việc giao cho lần tiếp theo <textarea maxlength="4000" v-model="form.nextActions" rows="2" :disabled="busy" /></label></template>
-      <div class="actions"><button class="primary" :disabled="busy" type="submit">{{ busy ? 'Đang lưu…' : editingId ? 'Gửi lại giảng viên' : 'Gửi nhật ký' }}</button><button v-if="editingId" type="button" :disabled="busy" @click="resetForm">Hủy sửa</button></div>
-    </form>
-    <div class="section-heading"><h3>Lịch sử hướng dẫn</h3><button v-if="projectId" type="button" :disabled="busy || loading" @click="load">Làm mới</button></div>
-    <p v-if="projectId && !entries.length && !loading" class="card muted">Chưa có nhật ký. Buổi gặp đầu tiên sẽ xuất hiện tại đây.</p>
-    <article v-for="entry in entries" :key="entry.id" :id="'guidance-entry-' + entry.id" class="card entry" :class="{'focused':route.query.entryId === entry.id}">
-      <div class="card-heading"><strong>{{ fmt(entry.meetingAt) }}</strong><span class="badge" :class="entry.status.toLowerCase()">{{ stateName(entry.status) }}</span></div>
-      <div class="references"><RouterLink v-if="entry.milestoneId" :to="{path:'/progress',query:{projectId,milestoneId:entry.milestoneId}}">{{ entry.milestoneTitle ?? 'Xem Milestone' }}</RouterLink><RouterLink v-if="entry.git" :to="{path:'/git-progress',query:{projectId,runId:entry.git.id}}">Báo cáo Git {{ entry.git.baseSha.slice(0,8) }} → {{ entry.git.headSha.slice(0,8) }} ↗</RouterLink></div>
-      <div class="entry-columns"><section><h4>Sinh viên báo cáo</h4><p class="multiline">{{ entry.summary }}</p><p v-if="entry.questions" class="multiline"><strong>Khó khăn / câu hỏi:</strong><br>{{ entry.questions }}</p></section>
-        <section><h4>Giảng viên nhận xét</h4><p class="multiline">{{ entry.feedback || 'Chưa có nhận xét.' }}</p><p v-if="entry.nextActions" class="multiline"><strong>Việc tiếp theo:</strong><br>{{ entry.nextActions }}</p></section></div>
-      <p v-if="entry.nextTask" class="task-link"><RouterLink :to="{path:'/progress',query:{projectId,milestoneId:entry.nextTask.milestoneId}}">{{ entry.nextTask.title }} · {{ entry.nextTask.isDeleted ? 'Đã xóa' : entry.nextTask.outcome === 'full' ? 'Đã đạt' : 'Chưa đạt' }} →</RouterLink></p>
-      <div class="actions"><button v-if="canWrite && auth.role === 'Student' && entry.createdByUserId === auth.currentUser?.userId && entry.status !== 'CONFIRMED'" type="button" :disabled="busy" @click="edit(entry)">Sửa và gửi lại</button>
-        <button v-if="canWrite && auth.role === 'Lecturer' && entry.status !== 'CONFIRMED' && reviewingId !== entry.id" class="primary" type="button" :disabled="busy" @click="openReview(entry)">Nhận xét và xác nhận</button>
-        <button v-if="canWrite && auth.role === 'Lecturer' && entry.status === 'CONFIRMED' && entry.nextActions && !entry.nextTask && taskEntryId !== entry.id" type="button" :disabled="busy" @click="openTask(entry)">Thêm việc vào Milestone</button></div>
-      <form v-if="canWrite && auth.role === 'Lecturer' && reviewingId === entry.id" class="review-form" @submit.prevent="review(entry,true)">
-        <label>Nhận xét / lý do cần sửa <textarea v-model="reviewDraft.feedback" maxlength="4000" rows="3" :disabled="busy" /></label><label>Công việc cho lần tiếp theo <textarea v-model="reviewDraft.nextActions" maxlength="4000" rows="3" :disabled="busy" /></label>
-        <div class="actions"><button class="primary" :disabled="busy" type="submit">Xác nhận buổi hướng dẫn</button><button type="button" :disabled="busy" @click="review(entry,false)">Yêu cầu sửa nhật ký</button><button type="button" :disabled="busy" @click="reviewingId = ''">Hủy</button></div>
-      </form>
-      <form v-if="canWrite && auth.role === 'Lecturer' && taskEntryId === entry.id" class="review-form" @submit.prevent="addTask(entry)">
-        <h4>Chuyển việc được giao thành đầu việc</h4><p class="muted">Bản nháp được điền từ công việc đã giao. Hãy kiểm tra lại tên, điều kiện đạt và trọng số trước khi lưu; nội dung gốc vẫn được giữ trong nhật ký.</p>
-        <label>Milestone <select v-model="taskDraft.milestoneId" required :disabled="busy"><option value="">Chọn Milestone</option><option v-for="m in context?.milestones" :key="m.id" :value="m.id">{{ m.title }}</option></select></label>
-        <label>Tên đầu việc <input v-model.trim="taskDraft.title" required maxlength="200" :disabled="busy"></label><label>Điều kiện đạt <textarea v-model.trim="taskDraft.acceptanceCriteria" required maxlength="250" rows="2" :disabled="busy" /></label>
-        <div class="grid"><label>Trọng số <input v-model.number="taskDraft.points" required type="number" min="1" max="100" :disabled="busy"></label><label>Deadline (có thể đặt sau) <input v-model="taskDraft.day" type="date" :disabled="busy"></label></div>
-        <div class="actions"><button class="primary" :disabled="busy" type="submit">Lưu đầu việc</button><button type="button" :disabled="busy" @click="taskEntryId = ''">Hủy</button></div>
-      </form>
-    </article>
-  </section>
+<section class="guidance-page">
+ <header class="page-heading"><div><h2>Nhật ký hướng dẫn</h2><p>Theo dõi buổi gặp, góp ý và công việc tiếp theo.</p></div><button class="secondary" :disabled="loading||busy||projectsLoading" @click="projects.length?load():loadProjects()">{{ loading?'Đang tải…':'Làm mới' }}</button></header>
+ <p v-if="error" role="alert" class="notice error">{{ error }}</p><p v-if="success" role="status" class="notice success">{{ success }}</p><p v-if="draftError" role="alert" class="notice warning">{{ draftError }}</p>
+ <div class="project-card"><label for="guidance-project">Đồ án đang làm việc</label><select id="guidance-project" v-model="projectId" :disabled="busy||projectsLoading"><option v-if="!projects.length" value="">{{ projectsLoading?'Đang tải đồ án…':'Chưa có đồ án được phép truy cập' }}</option><option v-for="p in projects" :key="p.id" :value="p.id">{{ p.topicTitle }} · {{ p.studentName }}</option></select><p v-if="selectedProject">Sinh viên: <strong>{{ selectedProject.studentName }}</strong><span>Giảng viên: <strong>{{ selectedProject.lecturerName }}</strong></span></p></div>
+ <template v-if="projectId">
+ <div class="stats" aria-label="Thống kê nhật ký"><div><span class="stat-icon">▣</span><p><strong>{{ context?stats.total:'—' }}</strong><span>Buổi hướng dẫn</span></p></div><div><span class="stat-icon amber">◷</span><p><strong>{{ context?stats.pending:'—' }}</strong><span>Chờ xác nhận</span></p></div><div><span class="stat-icon">▦</span><p><strong class="last-date">{{ context?fmt(stats.lastMeetingAt,true):'—' }}</strong><span>Buổi gặp gần nhất</span></p></div></div>
+ <div class="tabs" role="tablist" aria-label="Nhật ký hướng dẫn"><button id="guidance-tab-write" role="tab" :disabled="busy" :aria-selected="tab==='write'" :tabindex="tab==='write'?0:-1" aria-controls="guidance-write" @click="tab='write'" @keydown="keyTab">✎ Ghi nhật ký</button><button id="guidance-tab-history" role="tab" :disabled="busy" :aria-selected="tab==='history'" :tabindex="tab==='history'?0:-1" aria-controls="guidance-history" @click="tab='history'" @keydown="keyTab">☷ Lịch sử hướng dẫn</button></div>
+ <div v-if="tab==='write'" id="guidance-write" role="tabpanel" aria-labelledby="guidance-tab-write">
+  <p v-if="loading&&!context" class="notice">Đang tải thông tin ghi nhật ký…</p><p v-else-if="!writable" class="notice">{{ auth.role==='Admin'?'Quản trị viên xem nhật ký trong Lịch sử hướng dẫn.':context?'Đồ án đã đóng hoặc bạn không có quyền ghi nhật ký.':'Chưa tải được quyền ghi nhật ký. Vui lòng làm mới.' }}</p>
+  <div v-else class="write-layout"><form class="compose-card" @submit.prevent="save">
+   <div v-if="editingId" class="notice info"><strong>Chỉnh sửa và gửi lại nhật ký</strong><p>Góp ý của giảng viên vẫn được giữ trong lịch sử.</p><button type="button" class="text-button" :disabled="busy" @click="clearForm">Chuyển sang nhật ký mới</button></div>
+   <div v-if="draftAvailable" class="draft-banner"><span>Có bản nháp trên thiết bị này.</span><button type="button" class="text-button" :disabled="busy" @click="restoreDraft">Mở bản nháp</button><button type="button" class="text-button" :disabled="busy" @click="deleteDraft">Xóa nháp</button></div>
+   <label>Tên buổi hướng dẫn <span class="required">*</span><input v-model="form.title" required maxlength="200" placeholder="Ví dụ: Trao đổi kết quả tích hợp GitHub" :disabled="busy"></label>
+   <div class="two-fields"><label>Ngày gặp <span class="required">*</span><input v-model="form.date" type="date" required min="2000-01-01" :disabled="busy"></label><label>Giờ gặp (24 giờ) <span class="required">*</span><input v-model="form.time" type="text" required maxlength="5" pattern="([01][0-9]|2[0-3]):[0-5][0-9]" placeholder="HH:mm" :disabled="busy"><small>HH:mm · Giờ Việt Nam · UTC+7</small></label></div>
+   <label>{{ isStudent?'Việc đã thực hiện':'Nội dung buổi hướng dẫn' }} <span class="required">*</span><textarea v-model="form.summary" required maxlength="4000" rows="4" :disabled="busy" placeholder="Nêu kết quả đã làm và nội dung trao đổi trong buổi gặp."/><small>{{ form.summary.length }}/4000 ký tự</small></label>
+   <label>Khó khăn và câu hỏi cần hỗ trợ<textarea v-model="form.questions" maxlength="4000" rows="3" :disabled="busy" placeholder="Nêu vấn đề cần giảng viên góp ý, nếu có."/></label>
+   <details class="optional"><summary>Tài liệu và Milestone liên quan <span>(tùy chọn)</span></summary><div class="optional-fields">
+    <label>Milestone liên quan<select aria-label="Milestone liên quan" v-model="form.milestoneId" :disabled="busy"><option value="">Chưa chọn</option><option v-if="form.milestoneId&&!context?.milestones.some(m=>m.id===form.milestoneId)" :value="form.milestoneId">Milestone không còn khả dụng — chọn lại</option><option v-for="m in context?.milestones" :value="m.id" :key="m.id">{{ m.title }}</option></select></label>
+    <label>Báo cáo Word đã nộp<select aria-label="Báo cáo Word đã nộp" v-model="form.weeklyReportId" :disabled="busy"><option value="">Không đính kèm</option><option v-if="form.weeklyReportId&&!context?.weeklyReports?.some(w=>w.id===form.weeklyReportId)" :value="form.weeklyReportId">Bản nộp không còn trong danh sách — chọn lại</option><option v-for="w in context?.weeklyReports" :key="w.id" :value="w.id">{{ w.title }} · {{ fmt(w.createdAt,true) }}</option></select></label>
+    <RouterLink :to="{path:'/ai-analysis',query:{projectId,tab:'weekly'}}">Đến trang nộp báo cáo tuần →</RouterLink>
+    <label>Báo cáo Git tham khảo<select aria-label="Báo cáo Git tham khảo" v-model="form.gitProgressRunId" :disabled="busy"><option value="">Không đính kèm</option><option v-if="form.gitProgressRunId&&!context?.reports.some(r=>r.id===form.gitProgressRunId)" :value="form.gitProgressRunId">Báo cáo không còn khả dụng — chọn lại</option><option v-for="r in context?.reports" :value="r.id" :key="r.id">{{ r.baseSha.slice(0,8) }} → {{ r.headSha.slice(0,8) }} · {{ fmt(r.completedAt) }}</option></select></label>
+    <small>Chỉ liên kết tài liệu đã nộp; không tải lại file và không tự chạy đối chiếu AI.</small>
+   </div></details>
+   <p class="notice info">Góp ý và công việc tiếp theo do giảng viên nhập. Ngày gặp không được vượt quá 24 giờ tới.</p>
+   <div class="form-actions"><button type="button" class="secondary" :disabled="busy||!hasContent()" @click="storeDraft()">Lưu nháp trên thiết bị</button><button type="submit" class="primary" :disabled="busy">{{ busy?'Đang gửi…':editingId?'Gửi lại giảng viên':isStudent?'Gửi giảng viên':'Ghi nhật ký' }}</button></div><small>Bản nháp chưa gửi chỉ có trên trình duyệt này. Khi chuyển đồ án hoặc rời trang, nội dung đang nhập được giữ thành nháp nếu trình duyệt cho phép.</small>
+  </form><aside class="help-card"><h3>Hướng dẫn ghi nhật ký</h3><ol><li><strong>Ghi nội dung</strong><p>Chọn ngày giờ, nêu việc đã làm và câu hỏi cần hỗ trợ.</p></li><li><strong>Gửi giảng viên</strong><p>Nhật ký được lưu để giảng viên xem và phản hồi.</p></li><li><strong>Nhận phản hồi</strong><p>Xem góp ý và công việc tiếp theo trong Lịch sử hướng dẫn.</p></li></ol><p class="hint">Nhật ký đã xác nhận không thể sửa báo cáo sinh viên. Nội dung cần bổ sung có thể chỉnh và gửi lại.</p></aside></div>
+ </div>
+ <div v-else id="guidance-history" role="tabpanel" aria-labelledby="guidance-tab-history" class="history-panel">
+  <div class="filters"><label v-if="canSearch" class="search">Tìm kiếm nhật ký<input v-model="listQuery" :disabled="busy" type="search" placeholder="Tìm nội dung nhật ký, góp ý…"></label><label>Trạng thái<select aria-label="Trạng thái" v-model="statusFilter" :disabled="busy"><option value="all">Tất cả trạng thái</option><option value="PENDING">Chờ xác nhận</option><option value="CHANGES_REQUESTED">Cần bổ sung</option><option value="CONFIRMED">Đã xác nhận</option></select></label><small>{{ filtered.length }}/{{ entries.length }} nhật ký đã tải<template v-if="stats.total>entries.length"> · 200 buổi gần nhất và nhật ký từ liên kết</template></small></div>
+  <p v-if="loading&&!entries.length" class="notice" role="status">Đang tải nhật ký…</p><p v-else-if="!error&&!entries.length" class="empty">Chưa có nhật ký hướng dẫn.<button v-if="writable" class="text-button" @click="tab='write'">Ghi nhật ký đầu tiên →</button></p><p v-else-if="!error&&!filtered.length" class="empty">Không có nhật ký phù hợp bộ lọc.<button class="text-button" @click="statusFilter='all';listQuery=''">Xóa bộ lọc</button></p>
+  <div v-if="filtered.length" class="history-layout"><div class="timeline" aria-label="Các buổi hướng dẫn"><button v-for="e in filtered" :key="e.id" class="session" :class="{active:selectedId===e.id}" :aria-pressed="selectedId===e.id" :disabled="busy" @click="pick(e)"><time>{{ fmt(e.meetingAt) }}</time><strong>{{ title(e) }}</strong><span class="status" :class="state(e)">{{ labels[state(e)] }}</span><small>{{ selectedProject?.studentName }}</small></button></div>
+   <article v-if="active" id="guidance-detail" class="detail-card" :aria-label="title(active)">
+    <div class="detail-heading"><div><h3>{{ title(active) }}</h3><p>{{ fmt(active.meetingAt) }} · Giờ Việt Nam</p></div><span class="status" :class="state(active)">{{ labels[state(active)] }}</span></div>
+    <section class="student-report"><h4>Nội dung báo cáo</h4><dl><dt>Việc đã thực hiện</dt><dd>{{ active.summary }}</dd><dt>Khó khăn cần hỗ trợ</dt><dd>{{ active.questions||'Không ghi nhận' }}</dd></dl><div class="attachments"><span v-if="active.milestoneTitle" class="chip">Milestone: {{ active.milestoneTitle }}</span><span v-if="active.git" class="chip">Git: {{ active.git.baseSha.slice(0,8) }} → {{ active.git.headSha.slice(0,8) }}</span></div>
+     <div v-if="active.weeklyReport" class="word-reference"><span>▤ {{ active.weeklyReport.fileName }}</span><button class="text-button" :disabled="downloading" @click="downloadWord(active)">{{ downloading?'Đang tải…':'Tải Word' }}</button><RouterLink :to="{path:'/ai-analysis',query:{projectId,tab:'history',weeklyReportId:active.weeklyReport.id}}">Xem báo cáo →</RouterLink></div><p v-else-if="active.weeklyReportId" class="hint">Bản Word tham chiếu đã bị xóa hoặc không còn được truy cập.</p><button v-if="canEdit(active)" class="secondary edit-report" :disabled="busy" @click="edit(active)">Chỉnh sửa và gửi lại</button>
+    </section>
+    <section class="review-section"><h4>Phản hồi của giảng viên</h4><form v-if="isLecturer&&writable&&state(active)!=='CONFIRMED'" @submit.prevent="reviewEntrySave(true)">
+     <p v-if="reviewVersion!==active.updatedAt" class="notice warning">Nhật ký đã thay đổi. <button type="button" class="text-button" @click="setReview(active)">Nạp nội dung mới</button> trước khi phản hồi.</p>
+     <label>Nhận xét và góp ý<textarea v-model="review.feedback" rows="3" maxlength="4000" :disabled="busy" placeholder="Nêu nhận xét hoặc yêu cầu cần bổ sung."/></label><label>Công việc tiếp theo<textarea v-model="review.nextActions" rows="3" maxlength="4000" :disabled="busy" placeholder="Ghi công việc giao sau buổi hướng dẫn, nếu có."/></label><label class="deadline-field">Hạn hoàn thành<input v-model="review.date" type="date" min="2000-01-01" max="9998-12-31" :disabled="busy"><small>Tùy chọn, dùng khi có công việc tiếp theo.</small></label><div class="form-actions"><button class="warning-button" type="button" :disabled="busy||reviewVersion!==active.updatedAt" @click="reviewEntrySave(false)">Yêu cầu bổ sung</button><button class="primary" type="submit" :disabled="busy||reviewVersion!==active.updatedAt">{{ busy?'Đang lưu…':'Xác nhận nhật ký' }}</button></div>
+    </form><dl v-else><dt>Nhận xét và góp ý</dt><dd>{{ active.feedback||'Giảng viên chưa ghi nhận xét.' }}</dd><dt>Công việc tiếp theo</dt><dd>{{ active.nextActions||'Chưa ghi nhận' }}</dd><template v-if="active.nextActionDeadlineAt"><dt>Hạn hoàn thành</dt><dd>{{ fmt(active.nextActionDeadlineAt,true) }}</dd></template><template v-if="active.lecturerConfirmedAt"><dt>Đã xác nhận lúc</dt><dd>{{ fmt(active.lecturerConfirmedAt) }}</dd></template></dl><p class="hint">Xác nhận nhật ký không tự cộng điểm hoặc xác nhận hoàn thành Milestone.</p></section>
+    <div v-if="active.nextTask" class="next-task"><strong>{{ active.nextTask.isDeleted?'Đầu việc đã được xóa':'Đầu việc đã tạo từ nhật ký' }}</strong><p>{{ active.nextTask.title }} · Trọng số {{ active.nextTask.points }}</p><RouterLink v-if="!active.nextTask.isDeleted" :to="{path:'/project-hub',query:{projectId,milestoneId:active.nextTask.milestoneId,tab:'milestones'}}">Xem đầu việc →</RouterLink></div>
+    <details v-else-if="isLecturer&&writable&&state(active)==='CONFIRMED'&&active.nextActions" class="optional task-create"><summary>Thêm công việc tiếp theo vào Milestone</summary><form @submit.prevent="createTask"><p class="hint">Tạo đầu việc mới với trọng số bạn chọn; không tự đánh dấu hoàn thành.</p><label>Milestone<select aria-label="Milestone" v-model="taskForm.milestoneId" required :disabled="busy"><option value="">Chọn Milestone</option><option v-for="m in context?.milestones" :key="m.id" :value="m.id">{{ m.title }}</option></select></label><label>Tên đầu việc<input v-model="taskForm.title" maxlength="200" required :disabled="busy"></label><label>Điều kiện đạt<textarea v-model="taskForm.acceptanceCriteria" required maxlength="250" rows="2" :disabled="busy"/></label><div class="two-fields"><label>Trọng số<input v-model="taskForm.points" type="number" min="1" max="100" step="1" required :disabled="busy"></label><label>Deadline<input v-model="taskForm.date" type="date" min="2000-01-01" max="9998-12-31" :disabled="busy"></label></div><button class="secondary" type="submit" :disabled="busy">Tạo đầu việc</button></form></details>
+   </article>
+  </div>
+ </div>
+ </template><p v-if="!projectId&&!projectsLoading&&!error" class="empty">Chưa có đồ án để ghi hoặc xem nhật ký hướng dẫn.</p>
+</section>
 </template>
-
 <style scoped>
-.journal { max-width:1120px; margin:0 auto; color:#1e293b; }
-.journal h2 { margin:8px 0; font-size:1.8rem; }.journal h3,.journal h4 { margin:0 0 10px; }
-.eyebrow { font-size:.72rem; letter-spacing:.12em; color:#0f766e; font-weight:700; }
-.card { background:#fff; border:1px solid #e2e8f0; border-radius:14px; padding:22px; margin:18px 0; }
-.editor,.review-form { display:grid; gap:14px; scroll-margin-top:80px; }
-.review-form { background:#f8fafc; border-top:1px solid #e2e8f0; padding-top:18px; margin-top:18px; }
-.time-field { margin:0; padding:0; border:0; min-width:0; }.time-field legend { padding:0 0 6px; font-size:.92rem; font-weight:600; }.time-selects { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
-.grid,.entry-columns { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:18px; }
-.entry-columns { margin:18px 0; }.entry-columns section { min-width:0; }
-.journal label { display:grid; gap:6px; font-size:.92rem; font-weight:600; }
-.journal :is(input,select,textarea) { width:100%; box-sizing:border-box; min-width:0; border:1px solid #cbd5e1; padding:10px 12px; border-radius:8px; background:#fff; font:inherit; color:inherit; }
-.journal textarea { resize:vertical; }.journal button { cursor:pointer; border:1px solid #cbd5e1; border-radius:8px; padding:9px 14px; background:#fff; color:#334155; }
-.journal button.primary { background:#0f766e; color:white; border-color:#0f766e; }.journal button:disabled { opacity:.55; cursor:not-allowed; }
-.actions,.references,.stats { display:flex; flex-wrap:wrap; gap:10px 18px; }.references { margin-top:12px; font-size:.88rem; }
-.stats { font-size:.85rem; color:#64748b; margin-top:12px; }.card-heading,.section-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
-.badge { display:inline-block; font-size:.78rem; font-weight:600; border-radius:20px; padding:5px 10px; }.pending { color:#92400e; background:#fef3c7; }.confirmed { color:#166534; background:#dcfce7; }.changes_requested { color:#9f1239; background:#ffe4e6; }
-.multiline { white-space:pre-wrap; overflow-wrap:anywhere; margin:8px 0; line-height:1.65; }.muted { color:#64748b; font-size:.9rem; line-height:1.6; }
-.notice { padding:12px 16px; border-radius:8px; }.error { color:#991b1b; background:#fef2f2; }.success { color:#166534; background:#f0fdf4; }
-.carry-forward { background:#f0fdfa; border-color:#99f6e4; }.task-link { border-top:1px solid #e2e8f0; padding-top:12px; }.focused { outline:2px solid #0d9488; scroll-margin-top:80px; }
-@media(max-width:640px) { .grid,.entry-columns { grid-template-columns:1fr; }.card { padding:16px; }.actions button { flex:1 1 160px; } }
+.guidance-page{color:#263954;max-width:1480px;margin:auto}.page-heading{display:flex;justify-content:space-between;align-items:center;gap:20px;margin-bottom:22px}h2{font-size:1.8rem;margin:0 0 8px}h3{margin:0;font-size:1.14rem}p{line-height:1.6}.page-heading p,.hint{color:#71819a;margin:0}.project-card,.compose-card,.help-card,.detail-card{background:#fff;border:1px solid #dfe6f0;border-radius:14px;padding:22px}.project-card{display:grid;grid-template-columns:190px minmax(0,1fr);align-items:center;gap:9px 16px}.project-card>label{font-weight:700}.project-card>p{grid-column:2;font-size:.85rem;color:#74829a;margin:0}.project-card p span{margin-left:22px}.guidance-page label{display:block;font-size:.88rem;font-weight:650}.guidance-page input,.guidance-page select,.guidance-page textarea{display:block;box-sizing:border-box;width:100%;min-width:0;border:1px solid #cad6e6;border-radius:8px;padding:11px 12px;background:#fff;color:#263954;font:inherit;font-size:.92rem;font-weight:400;margin-top:7px}.guidance-page textarea{resize:vertical;min-height:75px}.guidance-page input:focus,.guidance-page select:focus,.guidance-page textarea:focus{outline:2px solid #95b6fa;outline-offset:1px}.guidance-page small{font-weight:400;font-size:.78rem;color:#78879d;line-height:1.5;display:block;margin-top:5px}.guidance-page button{cursor:pointer;font:inherit;transition:background .15s}.guidance-page button:disabled{opacity:.55;cursor:default}.primary,.secondary,.warning-button{padding:10px 15px;border-radius:8px;border:1px solid #cdd9e9;background:#fff;color:#2856aa;font-size:.87rem;font-weight:600}.primary{background:#2754bc;border-color:#2754bc;color:white}.primary:hover:not(:disabled){background:#1d429c}.warning-button{color:#ae5914;border-color:#efbd85}.text-button{border:0;background:transparent;color:#2553bd;padding:4px 0;font-size:.85rem}.guidance-page a{color:#2553bd;text-decoration:none;font-size:.85rem;overflow-wrap:anywhere}.stats{display:grid;grid-template-columns:1fr 1fr 1fr;gap:16px;margin:18px 0}.stats>div{display:flex;gap:16px;align-items:center;padding:20px 22px;background:#fff;border:1px solid #dfe6f0;border-radius:12px}.stats p{margin:0}.stats strong{display:block;font-size:1.65rem;line-height:1.2}.stats p>span{font-size:.85rem;color:#728198;display:block;margin-top:5px}.stats strong.last-date{font-size:1.15rem}.stat-icon{display:flex;align-items:center;justify-content:center;width:43px;height:43px;border-radius:11px;background:#eaf1ff;color:#2b5abf;font-size:1.6rem}.stat-icon.amber{color:#bb7519;background:#fff4df}.tabs{display:flex;gap:7px;background:#eaf0f9;border:1px solid #dfe6f0;border-radius:12px;padding:7px;margin-bottom:18px}.tabs button{width:50%;padding:13px;border:0;border-radius:8px;background:transparent;color:#6f7c90;font-weight:650}.tabs button[aria-selected=true]{color:#2754bc;background:#fff;box-shadow:0 2px 8px #26385409}.write-layout{display:grid;grid-template-columns:minmax(0,2fr) minmax(250px,1fr);gap:20px;align-items:start}.compose-card,.review-section form,.task-create form{display:grid;gap:17px}.two-fields{display:grid;grid-template-columns:1fr 1fr;gap:16px}.required{color:#c14141}.form-actions{display:flex;gap:12px;justify-content:flex-end;flex-wrap:wrap}.help-card h3{margin-bottom:24px}.help-card ol{list-style:none;padding:0;counter-reset:step}.help-card li{counter-increment:step;position:relative;padding-left:44px;margin-bottom:27px}.help-card li:before{content:counter(step);position:absolute;left:0;top:0;background:#eaf1ff;border-radius:50%;width:29px;height:29px;text-align:center;line-height:29px;color:#2857bf;font-weight:700}.help-card p{font-size:.86rem;color:#78879b;margin:7px 0}.help-card>.hint{border-top:1px solid #e4eaf3;padding-top:16px;font-size:.8rem}.optional{background:#f7faff;border:1px solid #dde7f5;border-radius:9px;padding:14px}.optional summary{cursor:pointer;font-size:.87rem;font-weight:650}.optional summary span{font-weight:400;color:#7b8797}.optional-fields{display:grid;gap:15px;margin-top:18px}.notice{padding:13px 16px;border-radius:9px;background:#f3f6fc;font-size:.85rem;line-height:1.6}.notice p{margin:5px 0}.notice.error{background:#fff0f1;color:#a82e3a;border:1px solid #f1c6cb}.notice.success{background:#effbf4;color:#226544;border:1px solid #c6e9d5}.notice.info{background:#eef5ff;color:#38608e}.notice.warning{background:#fff8e9;color:#976716}.draft-banner{background:#fff9e9;border:1px solid #f0dfb7;border-radius:8px;padding:12px;display:flex;gap:14px;align-items:center;flex-wrap:wrap;font-size:.83rem}.filters{display:flex;gap:15px;align-items:end;margin-bottom:18px;flex-wrap:wrap}.filters .search{flex:1;min-width:200px}.filters>label:not(.search){min-width:210px}.filters>small{margin-left:auto;padding-bottom:12px}.history-layout{display:grid;grid-template-columns:minmax(250px,.8fr) minmax(0,1.7fr);gap:20px;align-items:start}.timeline{display:grid;gap:12px;max-height:850px;overflow:auto;padding:1px 3px 3px 17px;border-left:1px solid #d7e0ef}.session{text-align:left;position:relative;display:grid;gap:9px;width:100%;padding:17px 16px;background:#fff;border:1px solid #dfe6f0;border-radius:10px;color:#293c58}.session.active{border-color:#7196eb;background:#eff5ff;box-shadow:0 0 0 1px #d2e0ff}.session time{font-size:.8rem;color:#76859c}.session strong{font-size:.91rem;line-height:1.5;overflow-wrap:anywhere}.session small{margin:0}.status{font-size:.72rem;line-height:1.5;padding:4px 10px;border-radius:20px;font-weight:650;white-space:nowrap;width:max-content;display:inline-block}.status.PENDING{color:#9b6510;background:#fff1cf}.status.CHANGES_REQUESTED{color:#b35a17;background:#ffead7}.status.CONFIRMED{color:#297146;background:#e4f7e9}.detail-card{min-width:0;scroll-margin-top:20px}.detail-heading{display:flex;justify-content:space-between;align-items:start;gap:12px;margin-bottom:20px}.detail-heading h3{overflow-wrap:anywhere;line-height:1.5}.detail-heading p{font-size:.8rem;color:#7b889c;margin:5px 0 0}.student-report{background:#f7faff;border:1px solid #e5edf9;border-radius:10px;padding:16px}.guidance-page h4{font-size:.86rem;margin:0 0 18px;color:#315baf;text-transform:uppercase;letter-spacing:.02em}.guidance-page dl{margin:0;display:grid;grid-template-columns:150px minmax(0,1fr);gap:13px 15px;font-size:.86rem}.guidance-page dt{font-weight:650}.guidance-page dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65}.attachments{display:flex;gap:8px;flex-wrap:wrap;margin-top:16px}.chip{background:#edf2fb;border:1px solid #dce5f3;color:#667795;border-radius:6px;padding:6px 9px;font-size:.74rem;overflow-wrap:anywhere}.word-reference{margin-top:15px;display:flex;gap:12px;flex-wrap:wrap;align-items:center}.word-reference>span{font-size:.8rem;color:#506485;overflow-wrap:anywhere}.edit-report{margin-top:18px}.review-section{border-top:1px solid #e3eaf4;margin-top:22px;padding-top:21px}.review-section>.hint{font-size:.78rem;margin-top:20px}.deadline-field{max-width:300px}.next-task{background:#eff5ff;border-radius:8px;padding:16px;margin-top:20px;font-size:.85rem}.next-task p{margin:6px 0}.task-create{margin-top:20px}.task-create form{margin-top:16px}.empty{background:#fff;border:1px dashed #d5dfed;border-radius:12px;text-align:center;padding:35px;color:#7a879b}.empty button{display:block;margin:12px auto 0}button:focus-visible,summary:focus-visible,a:focus-visible{outline:2px solid #678ce8;outline-offset:3px}
+@media(max-width:1150px){.history-layout{grid-template-columns:minmax(220px,.75fr) minmax(0,1.5fr)}.write-layout{grid-template-columns:minmax(0,1.7fr) minmax(220px,1fr)}.guidance-page dl{grid-template-columns:1fr;gap:6px}.guidance-page dd{margin-bottom:10px}.detail-heading{flex-wrap:wrap}.stats>div{padding:16px 13px;gap:10px}.stats strong.last-date{font-size:1rem}}
+@media(max-width:760px){h2{font-size:1.5rem}.project-card{grid-template-columns:1fr;padding:17px}.project-card>p{grid-column:1}.project-card p span{display:block;margin-left:0}.stats{gap:8px}.stats>div{padding:14px 10px;display:block}.stat-icon{display:none}.stats strong{font-size:1.4rem}.stats strong.last-date{font-size:.85rem}.stats p>span{font-size:.73rem}.history-layout,.write-layout{grid-template-columns:1fr}.timeline{max-height:310px}.detail-card,.compose-card,.help-card{padding:17px}.page-heading{gap:10px;align-items:start}.page-heading p{font-size:.85rem}.page-heading>.secondary{padding:9px;white-space:nowrap}.filters>label:not(.search){flex:1}.filters>small{margin:0;padding:0}.form-actions{justify-content:stretch}.form-actions button{flex:1}.tabs button{padding:11px 5px;font-size:.85rem}.two-fields{gap:10px}.guidance-page input,.guidance-page select,.guidance-page textarea{font-size:16px}.help-card{order:2}.word-reference{align-items:start}}
 </style>

@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import ListSearch from '../components/ListSearch.vue'
+import { useListSearch } from '../composables/useListSearch'
 // v0.7.8: editable 8x6 Milestone templates.
 import MilestoneTemplatePlanner from '../components/MilestoneTemplatePlanner.vue'
 import MilestoneCriteriaPanel from '../components/MilestoneCriteriaPanel.vue'
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRoute,useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 import { HttpError } from '../api/client'
 import { sortMilestonesForDisplay } from '../features/progress/sortMilestones'
@@ -11,14 +13,16 @@ import { milestoneCriteriaApi, type MilestoneAssessmentSummary } from '../featur
 // V0712_SORT_MILESTONES
 import { projectProgressApi, type ProjectV07, type MilestoneV07, type MilestoneForm, type ProgressHistory } from '../features/progress/projectProgress.api'
 
-const props = defineProps<{ moduleId: string }>()
+const props = defineProps<{ moduleId: string; embedded?:boolean }>()
 const route = useRoute() // V0804_NOTIFICATION_LINKS
+const router = useRouter()
 const auth = useAuthStore()
 const role = computed(() => auth.role)
 const projects = ref<ProjectV07[]>([])
 const projectId = ref('')
 const milestones = ref<MilestoneV07[]>([])
 const selectedId = ref('')
+let milestoneLoadSequence = 0,historyLoadSequence = 0,lastMilestoneProject = ''
 const history = ref<ProgressHistory | null>(null)
 const assessmentSummary = ref<MilestoneAssessmentSummary | null>(null)
 const assessmentError = ref('')
@@ -57,9 +61,6 @@ const isProgressPage = computed(() => props.moduleId === 'progress')
 const isSubmissionsPage = computed(() => props.moduleId === 'submissions')
 const isEvaluationsPage = computed(() => props.moduleId === 'evaluations')
 const assessmentRows = computed(() => new Map(assessmentSummary.value?.milestones.map(row => [row.milestoneId, row])))
-const percentText = (value: number) => new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2 }).format(value)
-const projectPercent = computed(() => assessmentSummary.value?.confirmedPercent ?? selectedProject.value?.percentComplete ?? null)
-const selectedPercent = computed(() => selected.value ? assessmentRows.value.get(selected.value.id)?.confirmedPercent ?? selected.value.percentComplete : 0)
 const sectionTitle = computed(() => ({milestones:'Quản lý Milestone',progress:'Cập nhật tiến độ',submissions:'Nộp kết quả',evaluations:'Đánh giá Milestone'}[props.moduleId] || 'Tiến độ dự án'))
 const sectionDescription = computed(() => ({
   milestones:'Danh sách mốc công việc của Project và quy trình giảng viên xác nhận kế hoạch Milestone.',
@@ -120,30 +121,42 @@ async function loadProjects() {
   finally { loading.value = false }
 }
 async function loadMilestones() {
+  const id = projectId.value,sequence = ++milestoneLoadSequence
+  historyLoadSequence++
   void loadAssessmentSummary()
   projectDeadlineEditing.value = false; projectDeadlineDraft.value = ''
   showTemplatePlanner.value = false
   error.value = ''; success.value = ''; showMilestoneForm.value = false
-  if (!projectId.value) { milestones.value = []; selectedId.value = ''; history.value = null; return }
+  if (lastMilestoneProject !== id) { milestones.value = []; selectedId.value = ''; history.value = null; workDone.value = ''; note.value = '' }
+  lastMilestoneProject = id
+  if (!id) { milestones.value = []; selectedId.value = ''; history.value = null; return }
   try {
-    milestones.value = sortMilestonesForDisplay(await projectProgressApi.milestones(projectId.value))
+    const rows = await projectProgressApi.milestones(id)
+    if (id !== projectId.value || sequence !== milestoneLoadSequence) return
+    milestones.value = sortMilestonesForDisplay(rows)
     const requestedMilestone = typeof route.query.milestoneId === 'string' ? route.query.milestoneId : ''
     if (requestedMilestone && milestones.value.some(x => x.id === requestedMilestone)) selectedId.value = requestedMilestone
     else if (!milestones.value.some(x => x.id === selectedId.value)) selectedId.value = milestones.value[0]?.id || ''
     await loadHistory()
-  } catch(e) { error.value = errorText(e) }
+  } catch(e) { if (id === projectId.value && sequence === milestoneLoadSequence) error.value = errorText(e) }
 }
 async function loadHistory() {
+  const id = selectedId.value,sequence = ++historyLoadSequence
   history.value = null
-  if (!selectedId.value) return
-  try { history.value = await projectProgressApi.history(selectedId.value) }
-  catch(e) { error.value = errorText(e) }
+  if (!id) return
+  try {
+    const row = await projectProgressApi.history(id)
+    if (id !== selectedId.value || sequence !== historyLoadSequence) return
+    history.value = row
+  } catch(e) { if (id === selectedId.value && sequence === historyLoadSequence) error.value = errorText(e) }
+  if (id !== selectedId.value || sequence !== historyLoadSequence) return
   percent.value = selected.value?.percentComplete ?? 0
   workDone.value = ''; note.value = ''; feedback.value = ''; proposalFeedback.value = ''
   const latestSubmission = history.value?.submissions[history.value.submissions.length - 1]
   resultSummary.value = latestSubmission?.resultSummary ?? ''
   documentReference.value = latestSubmission?.documentReference ?? ''
 }
+
 async function run(action: () => Promise<unknown>, message: string) {
   saving.value = true; error.value = ''; success.value = ''
   try {
@@ -232,8 +245,17 @@ function review(isApproved: boolean) {
   if (!isApproved && !feedback.value.trim()) { error.value = 'Cần nhập nhận xét khi yêu cầu sinh viên sửa.'; return }
   void run(() => projectProgressApi.review(selectedId.value,isApproved,feedback.value), isApproved ? 'Đã phê duyệt Milestone.' : 'Đã gửi yêu cầu chỉnh sửa.')
 }
-watch(projectId, () => { void loadMilestones() })
-watch(selectedId, () => { showMilestoneForm.value = false; void loadHistory() })
+function syncHubProject() {
+  if (!props.embedded || route.path !== '/project-hub' || route.query.tab !== props.moduleId || !projectId.value || route.query.projectId === projectId.value) return
+  void router.replace({ path:route.path,query:{ ...route.query,projectId:projectId.value,milestoneId:undefined },hash:route.hash })
+}
+function syncHubMilestone() {
+  if (!props.embedded || route.path !== '/project-hub' || route.query.tab !== props.moduleId ||
+    route.query.projectId !== projectId.value || !selectedId.value || route.query.milestoneId === selectedId.value) return
+  void router.replace({ path:route.path,query:{ ...route.query,milestoneId:selectedId.value },hash:route.hash })
+}
+watch(projectId, () => { void loadMilestones(); syncHubProject() })
+watch(selectedId, () => { showMilestoneForm.value = false; void loadHistory(); syncHubMilestone() })
 watch(() => route.query.milestoneId, (id) => {
   if (typeof id === 'string' && milestones.value.some(m => m.id === id)) selectedId.value = id
 })
@@ -241,15 +263,29 @@ watch(() => route.query.projectId, (id) => {
   if (typeof id === 'string' && projects.value.some(p => p.id === id)) projectId.value = id
 })
 let warningTimer: ReturnType<typeof setInterval> | undefined
-onMounted(() => {
-  void loadProjects()
-  warningTimer = setInterval(() => { if (projectId.value) void loadAssessmentSummary() }, 60000)
+let activatedBefore = false
+function startWarningTimer() { if (!warningTimer) warningTimer = setInterval(() => { if (projectId.value) void loadAssessmentSummary() },60000) }
+function stopWarningTimer() { if (warningTimer) clearInterval(warningTimer); warningTimer = undefined }
+onMounted(() => { void loadProjects(); if (!props.embedded) startWarningTimer() })
+onActivated(() => {
+  if (!props.embedded) return
+  startWarningTimer()
+  if (activatedBefore) {
+    void refreshCriterionProgress()
+    void projectProgressApi.projects().then(rows => { projects.value = rows }).catch(() => {})
+    syncHubProject(); syncHubMilestone()
+  }
+  activatedBefore = true
 })
-onUnmounted(() => { if (warningTimer) clearInterval(warningTimer) })
+onDeactivated(() => { if (props.embedded) { stopWarningTimer(); assessmentRequest?.abort() } })
+onUnmounted(() => { stopWarningTimer(); milestoneLoadSequence++; historyLoadSequence++ })
+
+const { listQuery, canSearch, filterList } = useListSearch(true)
+const { listQuery: historyQuery, filterList: filterHistory } = useListSearch(true)
 </script>
 
 <template>
-  <section class="intro">
+  <section v-if="!embedded" class="intro">
     <span class="section-chip">Dự án · v0.7</span>
     <h2>{{sectionTitle}}</h2>
     <p>{{sectionDescription}}</p>
@@ -274,12 +310,8 @@ onUnmounted(() => { if (warningTimer) clearInterval(warningTimer) })
       <span>Trạng thái: <strong>{{statusName(selectedProject.status)}}</strong></span>
       <span>Ngày bắt đầu · <strong>{{selectedProject.startAt ? readableDeadline(selectedProject.startAt) : 'Chưa đặt'}}</strong></span>
       <span>Ngày kết thúc toàn dự án · <strong>{{selectedProject.deadlineAt ? readableDeadline(selectedProject.deadlineAt) : 'Chưa đặt'}}</strong></span>
-      <span>Milestone hoàn thành: <strong>{{selectedProject.approvedCount}}/{{selectedProject.milestoneCount}}</strong></span>
-
-    </div>
-    <div v-if="selectedProject && projectPercent !== null" class="progress-summary">
-      <div class="progress-caption"><span>Tiến độ toàn dự án</span><strong>{{percentText(projectPercent)}}%</strong></div>
-      <progress :value="projectPercent" max="100" aria-label="Tiến độ toàn dự án" />
+      <span>Milestone đã duyệt: <strong>{{selectedProject.approvedCount}}/{{selectedProject.milestoneCount}}</strong></span>
+      <span v-if="!isMilestonesPage">Tiến độ được tính: <strong>{{assessmentSummary?.confirmedPercent ?? selectedProject.percentComplete}}%</strong></span>
     </div>
     <p v-if="assessmentSummary?.deadlineWarning" class="deadline-warning" :class="'deadline-' + assessmentSummary.deadlineWarning.level" role="status">
       <strong>Cảnh báo toàn dự án:</strong> {{ assessmentSummary.deadlineWarning.message }}
@@ -310,10 +342,10 @@ onUnmounted(() => { if (warningTimer) clearInterval(warningTimer) })
       <span>{{assessmentSummary.completed}}/{{assessmentSummary.tracked}} mốc hoàn thành · {{assessmentSummary.reviewed}} mốc có xác nhận</span>
       <span v-if="assessmentSummary.proposedPercent !== null">Bằng chứng AI tích lũy · <strong>{{assessmentSummary.proposedPercent}}%</strong> · Đã đối chiếu {{assessmentSummary.proposed}}/{{assessmentSummary.tracked}} mốc</span>
     </div>
-    <div class="table-scroller"><table class="v07-table">
+    <ListSearch v-if="canSearch" v-model="listQuery" :items="milestones" label="Tìm kiếm Milestone" /><div class="table-scroller"><table class="v07-table">
       <thead><tr><th>Milestone</th><th>Bằng chứng AI</th><th>Tiến độ được tính</th><th>Trạng thái</th><th>Thao tác</th></tr></thead>
       <tbody>
-        <tr v-for="m in milestones" :key="m.id">
+        <tr v-for="m in filterList(milestones)" :key="m.id">
           <td><strong>{{m.title}}</strong><p class="v07-muted">{{m.description}}</p></td>
           <td>{{assessmentRows.get(m.id)?.proposedPercent == null ? '—' : assessmentRows.get(m.id)?.proposedPercent + '%'}}</td>
           <td>{{assessmentRows.has(m.id) ? assessmentRows.get(m.id)?.confirmedPercent + '%' : '—'}}</td>
@@ -349,14 +381,10 @@ onUnmounted(() => { if (warningTimer) clearInterval(warningTimer) })
       </select>
     </label>
     <div v-if="selected" class="v07-meta">
-      <span v-if="!isProgressPage">Tiến độ: <strong>{{percentText(selectedPercent)}}%</strong></span>
-      <span :class="{ 'status-complete': selected.status === 'APPROVED' }">Trạng thái: <strong>{{selected.proposalStatus !== 'CONFIRMED' ? proposalStatusName(selected.proposalStatus) : selected.status === 'APPROVED' ? 'Đã hoàn thành' : statusName(selected.status)}}</strong></span>
+      <span>Tiến độ: <strong>{{selected.percentComplete}}%</strong></span>
+      <span>Trạng thái: <strong>{{selected.proposalStatus !== 'CONFIRMED' ? proposalStatusName(selected.proposalStatus) : statusName(selected.status)}}</strong></span>
     </div>
   </article>
-
-  <div v-if="selected && !isMilestonesPage && !isProgressPage" class="progress-summary">
-    <progress :value="selectedPercent" max="100" aria-label="Tiến độ Milestone" />
-  </div>
 
   <!-- Milestone details and lecturer approval of a student-proposed plan. -->
   <article v-if="selected && isMilestonesPage" class="panel v07-block">
@@ -390,6 +418,10 @@ onUnmounted(() => { if (warningTimer) clearInterval(warningTimer) })
     <h3>Cập nhật tiến độ: {{selected.title}}</h3>
     <p><strong>Kết quả cần đạt:</strong> {{selected.expectedResult || 'Chưa cập nhật'}}</p>
     <p v-if="assessmentError" role="alert" class="v07-muted">{{assessmentError}}</p>
+    <div v-if="assessmentRows.has(selected.id)" class="v07-meta">
+      <span>Bằng chứng AI · <strong>{{assessmentRows.get(selected.id)?.proposedPercent == null ? 'Chưa đối chiếu' : assessmentRows.get(selected.id)?.proposedPercent + '%'}}</strong></span>
+      <span>Tiến độ được tính · <strong>{{assessmentRows.get(selected.id)?.confirmedPercent}}%</strong></span>
+    </div>
     <MilestoneCriteriaPanel :key="selected.id" :milestone-id="selected.id"
       :can-check="(role === 'Student' || role === 'Lecturer') && !!canWork && selected.proposalStatus === 'CONFIRMED'"
       :can-plan="role === 'Lecturer' && !!canWork"
@@ -403,12 +435,11 @@ onUnmounted(() => { if (warningTimer) clearInterval(warningTimer) })
       <button :disabled="saving" type="submit">Lưu tiến độ</button>
     </form>
     <p v-else class="v07-muted">{{role !== 'Student' ? 'Chỉ sinh viên phụ trách Project được cập nhật tiến độ.' : selected.proposalStatus !== 'CONFIRMED' ? 'Kế hoạch chưa được giảng viên xác nhận. Hãy hoàn tất tại mục Milestone trước.' : selected.status === 'SUBMITTED' ? 'Đã gửi kết quả, đang chờ giảng viên đánh giá.' : selected.status === 'APPROVED' ? 'Milestone đã được phê duyệt.' : 'Hiện chưa thể cập nhật tiến độ Milestone này.'}}</p>
-    <details class="progress-history"><summary>Lịch sử cập nhật tiến độ ({{history?.progress.length ?? 0}})</summary>
+    <h4>Lịch sử cập nhật tiến độ ({{history?.progress.length ?? 0}})</h4>
     <div v-if="history" class="v07-history">
-      <p v-for="h in history.progress" :key="h.id">{{readableDate(h.createdAt)}} · {{h.percentComplete}}% · {{h.workDone}}<span v-if="h.note"> · {{h.note}}</span></p>
+      <ListSearch v-if="canSearch" v-model="historyQuery" :items="history.progress" label="Tìm kiếm lịch sử" /><p v-for="h in filterHistory(history.progress)" :key="h.id">{{readableDate(h.createdAt)}} · {{h.percentComplete}}% · {{h.workDone}}<span v-if="h.note"> · {{h.note}}</span></p>
       <p v-if="!history.progress.length" class="v07-muted">Chưa có cập nhật.</p>
     </div>
-    </details>
   </article>
 
   <!-- Submission-only page. -->
@@ -428,7 +459,7 @@ onUnmounted(() => { if (warningTimer) clearInterval(warningTimer) })
     <p v-else class="v07-muted">{{role !== 'Student' ? 'Chỉ sinh viên phụ trách Project được nộp kết quả.' : selected.proposalStatus !== 'CONFIRMED' ? 'Kế hoạch chưa được xác nhận. Hãy hoàn tất tại mục Milestone trước.' : selected.status === 'APPROVED' ? 'Milestone đã được phê duyệt.' : 'Hiện chưa thể nộp kết quả cho Milestone này.'}}</p>
     <h4>Lịch sử bản nộp ({{history?.submissions.length ?? 0}})</h4>
     <div v-if="history" class="v07-history">
-      <p v-for="(h, index) in history.submissions" :key="h.id"><strong>{{index === history.submissions.length - 1 ? 'Bản mới nhất' : `Bản ${index + 1}`}}</strong> · {{readableDate(h.submittedAt)}} · {{h.resultSummary}}<span v-if="h.documentReference"> · {{h.documentReference}}</span></p>
+      <ListSearch v-if="canSearch" v-model="historyQuery" :items="history.submissions" label="Tìm kiếm lịch sử" /><p v-for="h in filterHistory(history.submissions)" :key="h.id"><strong>{{history.submissions.indexOf(h) === history.submissions.length - 1 ? 'Bản mới nhất' : `Bản ${history.submissions.indexOf(h) + 1}`}}</strong> · {{readableDate(h.submittedAt)}} · {{h.resultSummary}}<span v-if="h.documentReference"> · {{h.documentReference}}</span></p>
       <p v-if="!history.submissions.length" class="v07-muted">Chưa có bản nộp.</p>
     </div>
   </article>
@@ -457,26 +488,12 @@ onUnmounted(() => { if (warningTimer) clearInterval(warningTimer) })
     <p v-else class="v07-muted">{{role === 'Lecturer' ? 'Chỉ có thể đánh giá khi sinh viên đã nộp kết quả và Project đang hoạt động.' : 'Bạn có thể xem nhận xét của giảng viên tại đây.'}}</p>
     <h4>Lịch sử nhận xét giảng viên ({{history?.reviews.length ?? 0}})</h4>
     <div v-if="history" class="v07-history">
-      <p v-for="h in history.reviews" :key="h.id">{{readableDate(h.createdAt)}} · {{h.isApproved ? 'Phê duyệt' : 'Yêu cầu sửa'}} · {{h.feedback || 'Không có nhận xét'}}</p>
+      <ListSearch v-if="canSearch" v-model="historyQuery" :items="history.reviews" label="Tìm kiếm lịch sử" /><p v-for="h in filterHistory(history.reviews)" :key="h.id">{{readableDate(h.createdAt)}} · {{h.isApproved ? 'Phê duyệt' : 'Yêu cầu sửa'}} · {{h.feedback || 'Không có nhận xét'}}</p>
       <p v-if="!history.reviews.length" class="v07-muted">Chưa có nhận xét.</p>
     </div>
   </article>
 </template>
 <style scoped>
-.status-complete { color:#166534; background:#dcfce7; padding:5px 10px; border-radius:8px; }
-.progress-summary { margin: 18px 0 12px; }
-.progress-caption { display:flex; justify-content:space-between; gap:12px; margin-bottom:8px; color:#475569; }
-.progress-caption strong { color:#0f766e; font-size:1.35rem; }
-progress { width:100%; height:10px; border:0; border-radius:20px; overflow:hidden; background:#e2e8f0; accent-color:#0f766e; }
-progress::-webkit-progress-bar { background:#e2e8f0; }
-progress::-webkit-progress-value { background:#0f766e; border-radius:20px; }
-progress::-moz-progress-bar { background:#0f766e; }
-.progress-history { margin-top:20px; padding-top:14px; border-top:1px solid #e2e8f0; }
-summary { cursor:pointer; font-weight:600; }
-.v07-block button { padding:8px 12px; border:1px solid #cbd5e1; border-radius:8px; background:#fff; color:#334155; cursor:pointer; }
-.v07-block button:hover { background:#f1f5f9; }
-.v07-block button:disabled { opacity:.55; cursor:not-allowed; }
-
 .v07-block { margin-bottom: 16px; padding: 18px; }
 .v07-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 12px; }
 .v07-meta { display: flex; flex-wrap: wrap; gap: 12px 24px; margin-top: 12px; }

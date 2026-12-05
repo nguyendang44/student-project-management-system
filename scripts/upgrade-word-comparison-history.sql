@@ -26,6 +26,9 @@ BEGIN
 END;
 IF COL_LENGTH(N'dbo.WordComparisonHistories',N'ResultJson') IS NULL
  THROW 51851, 'Existing WordComparisonHistories schema is incompatible.', 1;
+IF COL_LENGTH(N'dbo.WordComparisonHistories',N'Title') IS NULL
+ ALTER TABLE dbo.WordComparisonHistories ADD Title nvarchar(200) NOT NULL
+  CONSTRAINT DF_WordComparisonHistories_Title DEFAULT(N'') WITH VALUES;
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.WordComparisonHistories') AND name=N'IX_WordComparisonHistories_ProjectId_CompletedAt')
  CREATE INDEX IX_WordComparisonHistories_ProjectId_CompletedAt ON dbo.WordComparisonHistories(ProjectId,CompletedAt DESC);
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID(N'dbo.WordComparisonHistories') AND name=N'IX_WordComparisonHistories_WeeklyReportId_CompletedAt')

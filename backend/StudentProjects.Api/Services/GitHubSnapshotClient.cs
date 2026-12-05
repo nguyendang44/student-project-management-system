@@ -24,6 +24,16 @@ public sealed class GitHubSnapshotClient(HttpClient http, IConfiguration config)
         @"(?i)(-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|gh[pousr]_[a-z0-9_]{25,}|sk-[a-z0-9_-]{20,}|(?:api[_-]?key|client[_-]?secret|password|access[_-]?token)\s*[:=]\s*['""][^'""]{12,}['""])",
         RegexOptions.Compiled);
 
+    // Uncached: a scheduled check must resolve the default branch HEAD at execution time.
+    public async Task<(string Branch, string Sha)> ResolveDefaultHeadAsync(string owner, string repo, CancellationToken ct)
+    {
+        using var doc = await GetAsync($"repos/{Esc(owner)}/{Esc(repo)}", ct);
+        if (!doc.RootElement.TryGetProperty("private", out var privacy) || privacy.ValueKind != JsonValueKind.False)
+            throw new AnalysisInputException("Repository phải là public để phân tích.");
+        var branch = doc.RootElement.GetProperty("default_branch").GetString() ?? "";
+        return (branch, await ResolveCommitAsync(owner, repo, branch, ct));
+    }
+
     public async Task<string> ResolveCommitAsync(string owner, string repo, string branch, CancellationToken ct)
     {
         if (!ValidBranch(branch)) throw new AnalysisInputException("Branch không hợp lệ.");

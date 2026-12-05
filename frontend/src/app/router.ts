@@ -2,14 +2,29 @@ import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import AppLayout from '../components/AppLayout.vue'
 import { modules } from './modules'
 import { useAuthStore } from '../stores/auth'
-const moduleRoutes: RouteRecordRaw[] = modules.map((mod): RouteRecordRaw => mod.id === 'github' ? {
+const moduleRoutes: RouteRecordRaw[] = modules.map((mod): RouteRecordRaw => ['topics', 'topicregistrations', 'lecturerrequests'].includes(mod.id) ? {
+  path: mod.path.slice(1), name: mod.id,
+  redirect: (to) => ({ path: '/topic-hub', query: { ...to.query, tab: mod.id === 'topics' ? 'topics' : mod.id === 'lecturerrequests' ? 'requests' : 'registrations' }, hash: to.hash }),
+  meta: { title: 'Đề tài và đăng ký', allowedRoles: mod.roles },
+} : ['projects', 'milestones', 'progress'].includes(mod.id) ? {
+  path:mod.path.slice(1),name:mod.id,
+  redirect:(to) => ({ path:'/project-hub',query:{ ...to.query,tab:mod.id },hash:to.hash }),
+  meta:{ title:'Dự án và tiến độ',allowedRoles:mod.roles },
+} : ['lecturers', 'capacity'].includes(mod.id) ? {
+  path: mod.path.slice(1), name: mod.id,
+  redirect: (to) => ({ path: '/lecturer-hub', query: { ...to.query, tab: mod.id === 'lecturers' ? 'directory' : 'capacity' }, hash: to.hash }),
+  meta: { title: 'Giảng viên và sức chứa', allowedRoles: mod.roles },
+} : mod.id === 'github' ? {
   path: mod.path.slice(1), name: mod.id,
   redirect: (to) => ({ path: '/ai-analysis', query: { ...to.query, tab: 'repositories' } }),
   meta: { title: 'GitHub và báo cáo', allowedRoles: mod.roles },
 } : ({
   path: mod.path.slice(1), name: mod.id,
   // V080_AUTOMATION_GUIDANCE
-  component: mod.id === 'ai' ? () => import('../views/IntegrationHubView.vue')
+  component: mod.id === 'projectshub' ? () => import('../views/ProjectsHubView.vue')
+  : mod.id === 'lecturershub' ? () => import('../views/LecturersHubView.vue')
+  : mod.id === 'topicshub' ? () => import('../views/TopicsHubView.vue')
+  : mod.id === 'ai' ? () => import('../views/IntegrationHubView.vue')
   : mod.id === 'gitprogress' ? () => import('../views/GitProgressV11View.vue')
     : mod.id === 'dashboard' ? () => import('../views/DashboardV08View.vue')
     : mod.id === 'notifications' ? () => import('../views/NotificationsV08View.vue')

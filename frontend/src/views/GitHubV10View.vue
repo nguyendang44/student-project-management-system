@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ListSearch from '../components/ListSearch.vue'
+import { useListSearch } from '../composables/useListSearch'
 defineProps<{ moduleId?: string }>()
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
@@ -118,6 +120,8 @@ watch(() => route.query.projectId, id => {
   if (typeof id === 'string' && projects.value.some(p => p.id === id)) projectId.value = id
 })
 onMounted(() => { if (!integration) void loadProjects() })
+
+const { listQuery, canSearch, filterList } = useListSearch(true)
 </script>
 
 <template>
@@ -148,7 +152,7 @@ onMounted(() => { if (!integration) void loadProjects() })
   </article>
 
   <article v-if="activeProject" class="panel gh-panel">
-    <h3>Repository của Project</h3>
+    <h3>Repository của Project</h3><ListSearch v-if="canSearch" v-model="listQuery" :items="[...links, ...commits]" label="Tìm kiếm repository và commit" />
     <form v-if="isStudent" class="gh-add" @submit.prevent="link">
       <label class="gh-label" for="gh-url">URL GitHub repository (public)
         <input id="gh-url" v-model.trim="repositoryUrl" required type="url"
@@ -162,7 +166,7 @@ onMounted(() => { if (!integration) void loadProjects() })
       <table class="gh-table">
         <thead><tr><th>Repository</th><th>Branch mặc định</th><th>Cập nhật gần nhất</th><th>Thao tác</th></tr></thead>
         <tbody>
-          <tr v-for="r in links" :key="r.id">
+          <tr v-for="r in filterList(links)" :key="r.id">
             <td>
               <a v-if="safeGithubLink(r.repositoryUrl)" :href="safeGithubLink(r.repositoryUrl)" target="_blank" rel="noopener noreferrer">{{ r.repositoryUrl.replace('https://github.com/', '') }}</a>
               <span v-else>{{ r.repositoryUrl }}</span>
@@ -190,7 +194,7 @@ onMounted(() => { if (!integration) void loadProjects() })
       <table class="gh-table">
         <thead><tr><th>Commit</th><th>Nội dung</th><th>Người thực hiện</th><th>Thời gian</th></tr></thead>
         <tbody>
-          <tr v-for="c in commits" :key="c.sha">
+          <tr v-for="c in filterList(commits)" :key="c.sha">
             <td><a v-if="safeGithubLink(c.htmlUrl)" :href="safeGithubLink(c.htmlUrl)" target="_blank" rel="noopener noreferrer">{{ c.sha.slice(0, 7) }}</a><span v-else>{{ c.sha.slice(0, 7) }}</span></td>
             <td class="gh-message">{{ c.message.split('\n')[0] }}</td>
             <td>{{ c.author || 'Không rõ' }}</td>

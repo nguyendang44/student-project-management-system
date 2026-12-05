@@ -6,6 +6,8 @@ export interface GitProgressRunListItem {
   headSha: string
   modelName: string
   status: 'PENDING' | 'RUNNING' | 'COMPLETED' | 'FAILED'
+  partialCoverage?: boolean
+  filteredLines?: number
   totalCommits: number
   totalFiles: number
   createdAt: string
@@ -83,8 +85,9 @@ export interface GitProgressAiDiagnostics {
   completedBatches?: number
   failedBatches?: number
   skippedLines?: number
+  gitSourcePartialCoverage?: boolean | null
   truncatedBatches?: number
-  coverageStatus?: 'complete' | 'partial' | 'no-readable-patch' | 'unknown' | null
+  coverageStatus?: 'complete' | 'partial' | 'no-readable-patch' | 'running' | 'unknown' | null
   sentFiles: number
   modelItems: number
   parsedCandidates: number
@@ -102,7 +105,7 @@ export interface GitProgressAiDiagnostics {
   featureReportRejectedEvidence?: number
   featureEvidenceLines?: number
   featureEvidenceOmitted?: number
-  featureReportStatus?: 'not-requested' | 'empty' | 'invalid-items' | 'filtered' | 'accepted' | 'error'
+  featureReportStatus?: 'grouping-incomplete' | 'not-requested' | 'empty' | 'invalid-items' | 'filtered' | 'accepted' | 'error'
 }
 export interface GitProgressRun extends GitProgressRunListItem {
   projectId: string
@@ -145,6 +148,7 @@ export interface WordComparisonDetail {
   evidence: (GitProgressEvidenceCitation & { id: number; title: string })[];
 }
 export interface WordComparisonResult {
+  gitCoverageWarning?: string | null
   proof?: string; proofs?: string[]
   score: number
   full: number
@@ -166,14 +170,14 @@ export interface WordComparisonResult {
   }[]
 }
 export const gitProgressApi = {
-  start: (repositoryId: string, baseSha: string, headSha: string) =>
+  start: (repositoryId: string, baseSha: string, headSha: string, force = true, resumeRunId?: string) =>
     request<{ id: string; status: string; cached: boolean }>(`/v11/repositories/${repositoryId}/progress`, {
-      method: 'POST', body: JSON.stringify({ baseSha, headSha }),
+      method: 'POST', body: JSON.stringify({ baseSha, headSha, force, resumeRunId }),
     }),
   list: (repositoryId: string, signal?: AbortSignal) =>
     request<GitProgressRunListItem[]>(`/v11/repositories/${repositoryId}/progress`, { signal }),
   removeFailed: (id: string) => request<void>(`/v11/progress/${id}`, { method: 'DELETE' }),
-  get: (id: string) => request<GitProgressRun>(`/v11/progress/${id}`),
+  get: (id: string, signal?: AbortSignal) => request<GitProgressRun>(`/v11/progress/${id}`, { signal }),
   previewWord: (id: string, file: File, signal: AbortSignal) => {
     const body = new FormData()
     body.append('file', file)

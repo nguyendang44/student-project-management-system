@@ -1,24 +1,33 @@
 <script setup lang="ts">
+import LecturerDashboardView from './LecturerDashboardView.vue'
+import ListSearch from '../components/ListSearch.vue'
+import { useListSearch } from '../composables/useListSearch'
 import { onMounted, onUnmounted, ref } from 'vue'
+import { useAuthStore } from '../stores/auth'
+const auth = useAuthStore()
 import { v08Api, type DashboardV08 } from '../features/v08/v08.api'
 const data = ref<DashboardV08 | null>(null)
 const error = ref('')
-const loading = ref(false)
+const loading = ref(false), refreshedAt = ref<Date | null>(null)
+let disposed = false
 let refreshTimer: ReturnType<typeof setInterval> | undefined
 async function load() {
   if (loading.value) return
   loading.value = true
-  try { data.value = await v08Api.dashboard(); error.value = '' }
-  catch (e) { error.value = e instanceof Error ? e.message : 'Không thể tải Dashboard.' }
+  try { const result = await v08Api.dashboard(); if (!disposed) { data.value = result; error.value = ''; refreshedAt.value = new Date() } }
+  catch (e) { if (!disposed) error.value = e instanceof Error ? e.message : 'Không thể tải Dashboard.' }
   finally { loading.value = false }
 }
 const fmt = (s: string) => new Date(s).toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })
 const pct = (value: number | null) => value == null ? 'Chưa có dữ liệu' : value.toLocaleString('vi-VN', { maximumFractionDigits: 2 }) + '%'
 onMounted(() => { void load(); refreshTimer = setInterval(() => { void load() }, 60000) })
-onUnmounted(() => { if (refreshTimer) clearInterval(refreshTimer) })
+onUnmounted(() => { disposed = true; if (refreshTimer) clearInterval(refreshTimer) })
+
+const { listQuery, canSearch, filterList } = useListSearch(false)
 </script>
 <template>
-  <section class="v08-panel"><header class="v08-head"><div><h2>Công việc cần xử lý</h2><p>Thống kê các Project được phép truy cập.</p></div><button type="button" :disabled="loading" @click="load">Làm mới</button></header>
+  <LecturerDashboardView v-if="auth.role === 'Lecturer'" :data="data" :loading="loading" :error="error" :refreshed-at="refreshedAt" @refresh="load" />
+  <section v-else class="v08-panel"><header class="v08-head"><div><h2>Công việc cần xử lý</h2><p>Thống kê các Project được phép truy cập.</p></div><button type="button" :disabled="loading" @click="load">Làm mới</button></header>
   <p v-if="error" role="alert">{{ error }}</p>
   <template v-if="data">
     <div class="v08-cards">
@@ -32,8 +41,8 @@ onUnmounted(() => { if (refreshTimer) clearInterval(refreshTimer) })
     </div>
     <h3>Lịch và cảnh báo tiến độ toàn dự án</h3>
     <p class="deadline-note">So % tiến độ được tính từ bằng chứng/đánh giá với % thời gian kế hoạch đã trôi qua. Cảnh báo quá hạn là chưa đủ tiến độ được tính, chưa phải kết luận về thời điểm nộp tệp.</p>
-    <p v-if="!data.schedules.length">Chưa có đồ án đang hoạt động.</p>
-    <article v-for="project in data.schedules" :key="project.id" class="project-schedule" :class="project.warning ? 'schedule-' + project.warning.level : ''">
+    <ListSearch v-if="canSearch" v-model="listQuery" :items="[...data.schedules, ...data.upcoming]" label="Tìm kiếm công việc trên Dashboard" /><p v-if="!data.schedules.length">Chưa có đồ án đang hoạt động.</p>
+    <article v-for="project in filterList(data.schedules)" :key="project.id" class="project-schedule" :class="project.warning ? 'schedule-' + project.warning.level : ''">
       <strong>{{ project.title }}</strong>
       <dl>
         <div><dt>Ngày bắt đầu</dt><dd>{{ project.startAt ? fmt(project.startAt) : 'Chưa đặt' }}</dd></div>
@@ -47,8 +56,8 @@ onUnmounted(() => { if (refreshTimer) clearInterval(refreshTimer) })
     </article>
     <h3>Deadline trong 7 ngày tới</h3>
     <p v-if="!data.upcoming.length">Không có đồ án sắp đến hạn.</p>
-    <ul v-else><li v-for="m in data.upcoming" :key="m.id"><strong>{{ m.title }}</strong> · Kết thúc {{ fmt(m.deadlineAt) }} <RouterLink :to="`/milestones?projectId=${m.projectId}`">Xem đồ án</RouterLink></li></ul>
-    <p><RouterLink to="/notifications">Xem thông báo</RouterLink> · <RouterLink to="/guidance">Nhật ký hướng dẫn</RouterLink> · <RouterLink to="/git-progress">Phân tích tiến độ Git</RouterLink></p>
+    <ul v-else><li v-for="m in filterList(data.upcoming)" :key="m.id"><strong>{{ m.title }}</strong> · Kết thúc {{ fmt(m.deadlineAt) }} <RouterLink :to="`/milestones?projectId=${m.projectId}`">Xem đồ án</RouterLink></li></ul>
+    <p><RouterLink to="/notifications">Xem thông báo</RouterLink> · <RouterLink to="/guidance">Nhật ký hướng dẫn</RouterLink><template v-if="auth.role === 'Admin'"> · <RouterLink to="/git-progress">Phân tích tiến độ Git</RouterLink></template></p>
   </template></section>
 </template>
 <style scoped>

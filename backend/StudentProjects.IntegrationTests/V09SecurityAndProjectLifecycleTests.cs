@@ -1,3 +1,4 @@
+using StudentProjects.Api.Services;
 // V090_REGRESSION_TESTS
 // Integration tests: real JWT endpoints + EF Core InMemory. No connection to StudentProjectsDev.
 using System.Net;
@@ -58,6 +59,9 @@ public sealed class V09SecurityAndProjectLifecycleTests
                 services.RemoveAll<IDbContextOptionsConfiguration<StudentProjectsDbContext>>();
                 services.RemoveAll<DbContextOptions<StudentProjectsDbContext>>();
                 services.AddDbContext<StudentProjectsDbContext>(options => options.UseInMemoryDatabase(_database));
+                services.RemoveAll<IDbContextOptionsConfiguration<WeeklyReportsDbContext>>();
+                services.RemoveAll<DbContextOptions<WeeklyReportsDbContext>>();
+                services.AddDbContext<WeeklyReportsDbContext>(options => options.UseInMemoryDatabase(_database + "-weekly"));
                 // Prevent the scheduled notification worker from racing test setup; the
                 // notification endpoint itself can still refresh events on demand.
                 foreach (var descriptor in services.Where(d =>

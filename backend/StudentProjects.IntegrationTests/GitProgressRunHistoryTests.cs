@@ -43,13 +43,13 @@ public sealed class GitProgressRunHistoryTests
     }
 
     [Fact]
-    public void Failed_runs_can_be_removed_but_processing_and_completed_runs_cannot()
+    public void Finished_runs_can_be_removed_but_processing_runs_cannot()
     {
         var run = Run("a", "b", DateTimeOffset.UtcNow);
-        foreach (var status in new[] { "PENDING", "RUNNING", "COMPLETED" })
+        foreach (var status in new[] { "PENDING", "RUNNING" })
         { run.Status = status; Assert.Equal(false, GitProgressRunHistory.CanRemove(run)); }
-        run.Status = "FAILED";
-        Assert.Equal(true, GitProgressRunHistory.CanRemove(run));
+        foreach (var status in new[] { "FAILED", "COMPLETED" })
+        { run.Status = status; Assert.True(GitProgressRunHistory.CanRemove(run)); }
     }
 
     private static GitProgressRun Run(string before, string after, DateTimeOffset created) => new()

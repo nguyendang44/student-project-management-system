@@ -15,6 +15,7 @@ public sealed class WordComparisonHistory
     public Guid ActorUserId { get; set; }
     public string ActorName { get; set; } = "";
     public string FileName { get; set; } = "";
+    public string Title { get; set; } = "";
     public string FileHash { get; set; } = "";
     public string BaseSha { get; set; } = "";
     public string HeadSha { get; set; } = "";
@@ -34,6 +35,7 @@ public sealed class WordComparisonHistory
             e.ToTable("WordComparisonHistories"); e.HasKey(x => x.Id);
             e.Property(x => x.ActorName).HasMaxLength(200);
             e.Property(x => x.FileName).HasMaxLength(180);
+            e.Property(x => x.Title).HasMaxLength(200).HasDefaultValue("");
             e.Property(x => x.FileHash).HasMaxLength(64);
             e.Property(x => x.BaseSha).HasMaxLength(64); e.Property(x => x.HeadSha).HasMaxLength(64);
             e.Property(x => x.ModelName).HasMaxLength(200); e.Property(x => x.RuleVersion).HasMaxLength(100);

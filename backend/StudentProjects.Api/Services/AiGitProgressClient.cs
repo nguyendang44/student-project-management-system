@@ -12,7 +12,7 @@ public sealed partial class AiGitProgressClient(HttpClient http, IConfiguration 
 
     // Version the analysis key so the same commit pair can be re-analyzed without
     // deleting prior reports. Model remains the real Ollama model for inference.
-    public string AnalysisKey => Model + "|gp-web-v5.4";
+    public string AnalysisKey => Model + "|gp-web-v5.5";
 
     public Task<WordComparisonResult> CompareWordAsync(IReadOnlyList<WordReportLine> claims,
         IReadOnlyList<WordEvidence> evidence, CancellationToken ct) =>
@@ -107,7 +107,8 @@ public sealed partial class AiGitProgressClient(HttpClient http, IConfiguration 
     /// visible in coverage diagnostics; they never imply an empty Git diff.
     /// </summary>
     public async Task<ProgressAiResult> AnalyzeAsync(ProgressDiff diff, CancellationToken ct,
-        RepositoryCodeContext? context = null)
+        RepositoryCodeContext? context = null, ProgressAnalysisCheckpoint? checkpoint = null,
+        Func<ProgressAnalysisCheckpoint, Task>? onCheckpoint = null)
     {
         var plan = GitProgressDiffBatcher.Build(diff.Files);
         if (plan.Batches.Count == 0)
@@ -117,7 +118,7 @@ public sealed partial class AiGitProgressClient(HttpClient http, IConfiguration 
 
         var screened = new List<ProgressEvidence>();
         var verifiedForGrouping = new List<ProgressEvidence>();
-        var parsed = new List<ProgressEvidenceSelection>();
+        
         var perBatchDiagnostics = new List<GitProgressMeaningPolicy.RejectionDiagnostics>();
         var refsSeen = new List<ProgressEvidenceReference>();
         var sentFiles = new Dictionary<string, ProgressFile>(StringComparer.Ordinal);
@@ -127,39 +128,50 @@ public sealed partial class AiGitProgressClient(HttpClient http, IConfiguration 
         var modelItems = 0;
         var completedBatches = 0;
         var failedBatches = 0;
-        // We do not retry a failed transport for every remaining batch: Ollama
-        // may be offline. Already verified findings from preceding chunks survive.
-        foreach (var batch in plan.Batches)
+        var fingerprint = GitProgressAnalysisCheckpoint.Fingerprint(AnalysisKey + diff.BaseSha + diff.HeadSha, plan);
+        var completed = new List<ProgressCompletedBatch>();
+        var saved = checkpoint?.Fingerprint == fingerprint ? checkpoint.Completed : [];
+        for (var index = 0; index < plan.Batches.Count; index++)
         {
             ct.ThrowIfCancellationRequested();
-            try
+            var batch = plan.Batches[index];
+            var batchReferences = plan.References.Where(r => batch.Lines.Any(l => l.EvidenceId == r.Id)).ToArray();
+            ProgressCompletedBatch result;
+            var resume = index < saved.Count && saved[index].Index == index &&
+                saved[index].Verified.All(v => batchReferences.Any(r => r.File == v.File && r.Evidence == v.Evidence));
+            if (resume) result = saved[index];
+            else
             {
-                var received = await AnalyzeBatchAsync(batch, ct);
-                completedBatches++;
-                sentFiles[batch.File.Path] = batch.File;
-                completedParts[batch.File.Path] = completedParts.GetValueOrDefault(batch.File.Path) + 1;
-                modelItems += received.RawItems;
-                parsed.AddRange(received.Candidates);
-                var batchReferences = plan.References.Where(r =>
-                    batch.Lines.Any(l => l.EvidenceId == r.Id)).ToArray();
-                refsSeen.AddRange(batchReferences);
-                // A response for batch B cannot cite an ID that appeared only
-                // in earlier batch A, even though both use the same Ollama model.
-                perBatchDiagnostics.Add(GitProgressMeaningPolicy.ExplainRejectionsById(
-                    received.Candidates, batchReferences, [batch.File]));
-                var verified = GitProgressMeaningPolicy.ValidateMeaningfulById(
-                    received.Candidates, batchReferences, [batch.File]);
-                verifiedForGrouping.AddRange(verified);
-                screened.AddRange(GitProgressMeaningPolicy.SelectForDisplay(verified));
+                // A mismatched prefix cannot resume later offsets.
+                saved = [];
+                try
+                {
+                    var received = await AnalyzeBatchAsync(batch, ct);
+                    result = new ProgressCompletedBatch(index, received.RawItems, received.Candidates.Count,
+                        GitProgressMeaningPolicy.ValidateMeaningfulById(received.Candidates, batchReferences, [batch.File]),
+                        GitProgressMeaningPolicy.ExplainRejectionsById(received.Candidates, batchReferences, [batch.File]));
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+                catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or
+                                           JsonException or AnalysisInputException or InvalidOperationException)
+                {
+                    failedBatches = plan.Batches.Count - completedBatches;
+                    if (completedBatches == 0) throw;
+                    break;
+                }
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-            catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or
-                                       JsonException or AnalysisInputException or InvalidOperationException)
-            {
-                failedBatches = plan.Batches.Count - completedBatches;
-                if (completedBatches == 0) throw;
-                break;
-            }
+            completed.Add(result);
+            completedBatches++;
+            sentFiles[batch.File.Path] = batch.File;
+            completedParts[batch.File.Path] = completedParts.GetValueOrDefault(batch.File.Path) + 1;
+            modelItems += result.RawItems;
+            perBatchDiagnostics.Add(result.Diagnostics);
+            refsSeen.AddRange(batchReferences);
+            verifiedForGrouping.AddRange(result.Verified);
+            screened.AddRange(GitProgressMeaningPolicy.SelectForDisplay(result.Verified));
+            // Persist only after validating this batch, before requesting the next.
+            if (!resume && onCheckpoint is not null)
+                await onCheckpoint(new ProgressAnalysisCheckpoint(fingerprint, completed.ToArray()));
         }
         // A partial chunk of a file must not count as complete file coverage.
         var fullyAnalyzed = completedParts.Count(pair => pair.Value == totalParts[pair.Key]);
@@ -201,21 +213,21 @@ public sealed partial class AiGitProgressClient(HttpClient http, IConfiguration 
                 facts).Kept
             : kept;
         var status = failedBatches > 0 || plan.MissingPatchFiles > 0 ||
-                     plan.OmittedLines > 0 || plan.TruncatedBatches > 0 ||
+                     plan.TruncatedBatches > 0 ||
                      fullyAnalyzed < plan.EligibleFiles ? "partial" : "complete";
-        // Grouping uses the observations validated against each request's own
-        // diff batch, before the display limits and independently of fallback facts.
-        var featureEvidence = verifiedForGrouping
+        // All safe functional added lines actually read by Ollama remain available
+        // for grouping, even when the first pass did not verbalize that line.
+        var featureEvidence = refsSeen.Where(x => !System.Text.RegularExpressions.Regex.IsMatch(x.Evidence, @"\{\s*\}\s*;?\s*$"))
             .DistinctBy(x => (x.File, x.Evidence))
             .Select((x, i) => new ProgressEvidenceReference($"V{i + 1}", x.File, x.Evidence)
             {
-                ValidatedDescription = x.Description
+                ValidatedDescription = verifiedForGrouping.FirstOrDefault(v => v.File == x.File && v.Evidence == x.Evidence)?.Description
             }).ToArray();
-        return new ProgressAiResult(findings, sentFiles.Count, parsed.Count, diagnostics,
+        return new ProgressAiResult(findings, sentFiles.Count, completed.Sum(x => x.Candidates), diagnostics,
             fallbackUsed && findings.Count > 0, modelItems,
             plan.EligibleFiles, fullyAnalyzed, plan.MissingPatchFiles, plan.Batches.Count,
             completedBatches, failedBatches, plan.OmittedLines, plan.TruncatedBatches, status,
-            featureEvidence);
+            featureEvidence) { Checkpoint = new(fingerprint, completed.ToArray()) };
     }
 
     private async Task<(int RawItems, IReadOnlyList<ProgressEvidenceSelection> Candidates)>
@@ -296,10 +308,19 @@ public sealed partial class AiGitProgressClient(HttpClient http, IConfiguration 
             reports.Add(await AnalyzeFeatureReportBatchAsync(batch, context, ct));
         }
         var merged = GitProgressFeatureReport.Merge(reports.SelectMany(x => x.Items).ToArray());
-        var items = merged.Where(x => x.Verification?.Level != "red").ToArray();
+        IReadOnlyList<ProgressAiFeature>? consolidated = merged;
+        if (merged.Count > 1)
+        {
+            try { consolidated = await ConsolidateFeaturesAsync(merged, ct); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception e) when (e is HttpRequestException or OperationCanceledException or JsonException or
+                InvalidOperationException or KeyNotFoundException or InvalidDataException)
+            { consolidated = null; }
+        }
+        var items = (consolidated ?? merged).Where(x => x.Verification?.Level != "red").ToArray();
         return new ProgressAiFeatureReportResult(items, reports.Sum(x => x.RawItems),
             reports.Sum(x => x.ParsedItems), reports.Sum(x => x.RejectedEvidence),
-            items.Length > 0 ? "accepted" : reports.All(x => x.Status == "empty") ? "empty" : "filtered")
+            items.Length > 0 ? consolidated is null ? "grouping-incomplete" : "accepted" : reports.All(x => x.Status == "empty") ? "empty" : "filtered")
         { NeedsReview = reports.SelectMany(x => x.NeedsReview).Concat(merged.Where(x => x.Verification?.Level == "red")).ToArray() };
     }
 
@@ -345,6 +366,10 @@ public sealed partial class AiGitProgressClient(HttpClient http, IConfiguration 
               kỳ hạn phải có code gửi yêu cầu hoặc ghi thay đổi tương ứng.
 
             QUY TẮC GOM/NHẬN DIỆN:
+            - observation có thể trống: đọc addedCode trực tiếp, không bỏ qua dòng chỉ vì chưa có nhận xét.
+            - Không đưa cấu hình, migration, thành phần UI dùng chung thành chức năng riêng. Không lặp nhóm cùng mục tiêu.
+            - Không gộp tải xuống, di chuyển, sao chép thành một mục quản lý tài liệu nếu có bằng chứng riêng.
+            - Phần code cũ chỉ được gọi lại từ UI mới thì mô tả là bổ sung thao tác giao diện, không khai đã tạo API mới.
             - Dùng observation để hiểu từng thay đổi đã qua kiểm tra. Chỉ ghép khi các dòng addedCode
               cùng phục vụ một hành vi cụ thể, ví dụ phần kiểm tra tiêu đề và ca test tiêu đề trống.
             1. Các file UI, API client, endpoint, service, database và test cùng phục vụ một thao tác
@@ -410,7 +435,7 @@ public sealed partial class AiGitProgressClient(HttpClient http, IConfiguration 
         var payload = JsonSerializer.Serialize(new
         {
             model = Model, prompt, stream = false, format = schema.RootElement,
-            options = new { temperature = 0.1, num_predict = 2400, num_ctx = 8192 }
+            options = new { temperature = 0.1, num_predict = 4000, num_ctx = 16384 }
         });
         using var request = new HttpRequestMessage(HttpMethod.Post, "api/generate")
         { Content = new StringContent(payload, Encoding.UTF8, "application/json") };

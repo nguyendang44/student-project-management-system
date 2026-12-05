@@ -1,11 +1,12 @@
 <script setup lang="ts">
+import { incompleteGit, WORD_GIT_SCOPE_WARNING } from '../features/gitProgress/gitProgress.coverage'
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { gitProgressApi, type GitProgressRun, type WordComparisonResult, type WordFunctionSelection } from '../features/gitProgress/gitProgress.api'
 import WordComparisonResultView from './WordComparisonResultView.vue'
 import { wordComparisonHistoryApi, type SavedWordComparison } from '../features/integration/wordComparisonHistory.api'
 import { compareFunctions, validateWordFunctions, WORD_FILE_BYTES } from '../features/gitProgress/gitProgress.wordComparison'
 const props = defineProps<{ report: GitProgressRun | null; sourceFile?: File | null; weeklyReportId?: string }>()
-const emit = defineEmits<{ saved: [SavedWordComparison] }>()
+const emit = defineEmits<{ saved: [SavedWordComparison]; 'busy-change': [boolean] }>()
 const resultSelection = ref<WordFunctionSelection | null>(null)
 const saved = ref<SavedWordComparison | null>(null), saving = ref(false), saveError = ref('')
 const pendingSave = ref<{ selectionToken: string; receipts: string[] } | null>(null)
@@ -15,6 +16,7 @@ const result = ref<WordComparisonResult | null>(null), error = ref('')
 const phase = ref<'idle' | 'identifying' | 'comparing' | 'done' | 'failed' | 'cancelled'>('idle')
 const completed = ref(0), total = ref(0)
 const busy = computed(() => phase.value === 'identifying' || phase.value === 'comparing')
+watch(() => busy.value || saving.value, value => emit('busy-change', value), { immediate: true, flush: 'sync' })
 const selected = computed(() => props.report?.status === 'COMPLETED' ? props.report : null)
 const progressPercent = computed(() => total.value ? Math.floor(completed.value * 100 / total.value) : 0)
 const warnings = computed(() => (automatic.value?.document.warnings ?? []).filter(w => typeof w === 'string' && w.trim()))
@@ -50,7 +52,7 @@ async function compareWholeWord() {
       (functions, signal) => gitProgressApi.compareWordFunctions(reportId, functions, signal, recognized.selectionToken!), request.signal,
       count => { if (!request.signal.aborted && selected.value?.id === reportId) completed.value = count })
     if (request.signal.aborted || selected.value?.id !== reportId) return
-    result.value = comparison; resultSelection.value = recognized; phase.value = 'done'
+    result.value = { ...comparison, gitCoverageWarning: incompleteGit(selected.value) ? WORD_GIT_SCOPE_WARNING : null }; resultSelection.value = recognized; phase.value = 'done'
     if (comparison.proofs?.length !== recognized.functions.length) { saveError.value = 'Kết quả thiếu chứng thực để lưu; hãy cập nhật backend và đối chiếu lại.'; return }
     pendingSave.value = { selectionToken: recognized.selectionToken, receipts: comparison.proofs }; await saveCompleted()
   } catch (exception) {
@@ -74,14 +76,25 @@ function originalItems(id: number) {
   const ids = new Set(automatic.value?.functions.find(f => f.id === id)?.sourceIds ?? [])
   return automatic.value?.document.items.filter(i => ids.has(i.id)) ?? []
 }
+function forgetSaved(id: string) {
+  if (saved.value?.id !== id && automatic.value?.comparisonId !== id) return
+  // Do not keep an on-screen "Đã lưu" result after its snapshot was deleted.
+  // Retain the selected Word so a new comparison can be requested explicitly.
+  cancel(); generation++; saved.value = null; pendingSave.value = null; saving.value = false
+  automatic.value = null; result.value = null; resultSelection.value = null
+  saveError.value = ''; error.value = ''; completed.value = 0; total.value = 0; phase.value = 'idle'
+}
+defineExpose({ forgetSaved })
 watch([() => selected.value?.id, () => props.sourceFile], () => { clear(); file.value = props.sourceFile ?? null }, { flush: 'sync', immediate: true })
-onUnmounted(() => { generation++; cancel() })
+onUnmounted(() => { generation++; cancel(); emit('busy-change', false) })
 </script>
 
 <template>
   <section class="word-panel" aria-labelledby="word-heading">
     <h3 id="word-heading">Đối chiếu báo cáo Word</h3>
-    <p v-if="!selected">Chọn báo cáo Git ở phần chức năng để đối chiếu.</p>
+    <p v-if="selected && incompleteGit(report)" role="status" class="word-scope-warning">{{ WORD_GIT_SCOPE_WARNING }}</p>
+    <p v-if="!report">Chọn báo cáo Git ở phần chức năng để đối chiếu.</p>
+    <p v-else-if="!selected">Báo cáo Git đang chờ hoặc đang chạy. Hãy đợi lượt xử lý kết thúc để đối chiếu.</p>
     <p v-else class="word-hint">Dùng báo cáo đang hiển thị · {{ selected.baseSha.slice(0, 8) }} → {{ selected.headSha.slice(0, 8) }}</p>
     <form v-if="selected" :key="selected.id" class="word-form" @submit.prevent="compareWholeWord">
       <label v-if="!sourceFile" class="word-field">Báo cáo Word (.docx, tối đa 10 MB)
@@ -138,6 +151,7 @@ h3 { margin: 0 0 .75rem; } h4 { margin: 1rem 0 .5rem; }
 button, select { border: 1px solid #cbd5e1; padding: .5rem .7rem; border-radius: 6px; font: inherit; background: var(--surface, #fff); color: inherit; cursor: pointer; }
 button:disabled { opacity: .5; cursor: default; } button:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
 .word-submit { background: #1d4ed8; color: #fff; border-color: #1d4ed8; }
+.word-scope-warning { padding: .75rem; color: #854d0e; background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; }
 .word-error { color: #b91c1c; } .word-hint, small { color: var(--text-muted, #475569); overflow-wrap: anywhere; font-size: .85rem; line-height: 1.6; }
 .word-notes { margin: .7rem 0; font-size: .9rem; } summary { cursor: pointer; }
 .word-status { padding: .8rem; margin-top: 1rem; border-radius: 8px; background: #eff6ff; color: #1e3a8a; font-size: .9rem; } progress { display: block; width: 100%; margin-top: .7rem; }

@@ -1,20 +1,24 @@
 import { computed, inject, onMounted, onUnmounted, provide, ref, shallowRef, watch, type InjectionKey } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useAuthStore } from '../../stores/auth'
 import { projectProgressApi, type ProjectV07 } from '../progress/projectProgress.api'
 import { githubApi } from '../github/github.api'
 import type { GithubRepositoryLink } from '../github/github.types'
 import { gitProgressApi, type GitProgressRun, type GitProgressRunListItem } from '../gitProgress/gitProgress.api'
 
-export type IntegrationTab = 'repositories' | 'analysis' | 'weekly'
+export type IntegrationTab = 'repositories' | 'analysis' | 'weekly' | 'history'
 export const integrationTabs: { id: IntegrationTab; label: string }[] = [
   { id: 'repositories', label: 'Repository GitHub' },
   { id: 'analysis', label: 'Phân tích AI' },
   { id: 'weekly', label: 'Báo cáo tuần' },
+  { id: 'history', label: 'Lịch sử' },
 ]
 const key: InjectionKey<ReturnType<typeof createIntegrationContext>> = Symbol('integration-hub')
 
 export function createIntegrationContext() {
   const route = useRoute(), router = useRouter()
+  const auth = useAuthStore()
+  const canReadAnalysis = computed(() => auth.role === 'Lecturer' || auth.role === 'Admin')
   const projects = ref<ProjectV07[]>([]), projectId = ref('')
   const repositories = ref<GithubRepositoryLink[]>([]), repositoryId = ref('')
   const reports = ref<GitProgressRunListItem[]>([]), reportId = ref('')
@@ -42,11 +46,11 @@ export function createIntegrationContext() {
   }
   async function reloadReport() {
     detailRequest?.abort(); report.value = null; reportLoading.value = false
-    if (!reportId.value) return
+    if (!canReadAnalysis.value || !reportId.value) return
     const request = new AbortController(), id = reportId.value, repository = repositoryId.value
     detailRequest = request; reportLoading.value = true
     try {
-      const item = await gitProgressApi.get(id)
+      const item = await gitProgressApi.get(id, request.signal)
       if (disposed || request.signal.aborted || reportId.value !== id || repositoryId.value !== repository) return
       if (item.repositoryLinkId !== repository || item.projectId !== projectId.value || item.status !== 'COMPLETED')
         throw new Error('Báo cáo Git không thuộc đồ án và repository đang chọn hoặc chưa hoàn tất.')
@@ -84,7 +88,7 @@ export function createIntegrationContext() {
     void reloadRepositories()
   })
   watch(repositoryId, () => { void reloadReports() })
-  watch(reportId, () => { void reloadReport() })
+  watch([reportId, canReadAnalysis], () => { void reloadReport() })
   watch(() => route.query, () => {
     const requestedProject = query('projectId'), requestedRepository = query('repositoryId'), requestedReport = query('runId')
     if (requestedProject && requestedProject !== projectId.value && projects.value.some(p => p.id === requestedProject)) {

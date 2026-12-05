@@ -27,7 +27,10 @@ public sealed record ProgressAiResult(IReadOnlyList<ProgressEvidence> Items, int
     int EligibleFiles = 0, int FullyAnalyzedFiles = 0, int MissingPatchFiles = 0,
     int PlannedBatches = 0, int CompletedBatches = 0, int FailedBatches = 0,
     int SkippedLines = 0, int TruncatedBatches = 0, string CoverageStatus = "unknown",
-    IReadOnlyList<ProgressEvidenceReference>? FeatureEvidence = null);
+    IReadOnlyList<ProgressEvidenceReference>? FeatureEvidence = null)
+{
+    public ProgressAnalysisCheckpoint? Checkpoint { get; init; }
+}
 
 /// <summary>Only exact code changes provided to the model can support a progress claim.</summary>
 public static class GitProgressEvidencePolicy
@@ -53,7 +56,7 @@ public static class GitProgressEvidencePolicy
 
     public static bool SafePath(string path)
     {
-        if (string.IsNullOrEmpty(path) || path.Length > 300 || path.Contains('\\') || path.Contains("..")) return false;
+        if (GitProgressInputPolicy.IsToolingPath(path) || string.IsNullOrEmpty(path) || path.Length > 300 || path.Contains('\\') || path.Contains("..")) return false;
         var pieces = path.ToLowerInvariant().Split('/');
         if (pieces.Any(p => ExcludedSegments.Any(bad => p == bad || p.StartsWith(bad + ".", StringComparison.Ordinal))))
             return false;
@@ -78,8 +81,18 @@ public static class GitProgressEvidencePolicy
     // Do not leak likely credentials (including patch context or removed lines) to Ollama.
     // Overlong source lines cannot fit safely in a small model prompt and are counted
     // separately instead of silently describing the file as fully analyzed.
-    public static bool IsAiSafeDiffLine(string line) =>
-        line.Length <= 1_600 && !SensitiveValue.IsMatch(line);
+    public static bool IsAiSafeDiffLine(string line, string? path = null)
+    {
+        if (line.Length > 1_600) return false;
+        if (!SensitiveValue.IsMatch(line)) return true;
+        // A bare property reference in executable source is not its runtime value.
+        // Do not grant this exception to JSON/YAML, prose, comments, quoted values,
+        // opaque literals or JWTs. Those remain filtered exactly as before.
+        var source = path is not null && new[] { ".cs", ".ts", ".tsx", ".js", ".jsx", ".vue" }
+            .Any(ext => path.EndsWith(ext, StringComparison.OrdinalIgnoreCase));
+        return source && Regex.IsMatch(line,
+            @"(?i)^[+-]?\s*(?:api[_-]?key|secret|password|access[_-]?token|authorization|connectionstring)\s*[:=]\s*[A-Za-z_$][A-Za-z0-9_$]*\.[A-Za-z_$][A-Za-z0-9_$]*[,;]?\s*$");
+    }
 
     public static IReadOnlyList<string> AllEvidenceLines(ProgressFile file) => EvidenceLines(file, 100_000);
 
@@ -91,7 +104,7 @@ public static class GitProgressEvidencePolicy
         {
             if (line.Length < 8 || line.Length > 210 ||
                 !(line.StartsWith('+') || line.StartsWith('-')) ||
-                line.StartsWith("+++") || line.StartsWith("---") || SensitiveValue.IsMatch(line)) continue;
+                line.StartsWith("+++") || line.StartsWith("---") || !IsAiSafeDiffLine(line, file.Path)) continue;
             if (items.Count < Math.Clamp(maxLines, 1, 100_000)) items.Add(line);
         }
         return items;

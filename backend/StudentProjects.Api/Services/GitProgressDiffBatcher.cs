@@ -10,7 +10,6 @@ namespace StudentProjects.Api.Services;
 public static class GitProgressDiffBatcher
 {
     public const int MaxBatchCharacters = 5_200;
-    public const int MaxBatches = 80;
 
     private static readonly string[] TextExtensions = [
         ".cs", ".ts", ".tsx", ".vue", ".js", ".jsx", ".mjs", ".cjs",
@@ -39,8 +38,8 @@ public static class GitProgressDiffBatcher
         var eligible = 0;
         var missing = 0;
         var omitted = 0;
-        var truncated = 0;
-        foreach (var file in files)
+        const int truncated = 0; // All chunks are queued; no run-wide prompt cap.
+        foreach (var file in files.OrderBy(f => GitProgressInputPolicy.Priority(f.Path)).ThenBy(f => f.Path, StringComparer.Ordinal))
         {
             if (!GitProgressEvidencePolicy.SafePath(file.Path) ||
                 !TextExtensions.Any(e => file.Path.EndsWith(e, StringComparison.OrdinalIgnoreCase))) continue;
@@ -54,14 +53,13 @@ public static class GitProgressDiffBatcher
             foreach (var raw in file.Patch.Replace("\r\n", "\n").Split('\n'))
             {
                 if (raw.Length == 0) continue;
-                if (!GitProgressEvidencePolicy.IsAiSafeDiffLine(raw)) { omitted++; continue; }
+                if (!GitProgressEvidencePolicy.IsAiSafeDiffLine(raw, file.Path)) { omitted++; continue; }
                 // Keep one file per batch: statements/citations cannot migrate
                 // accidentally to an unrelated file when Ollama replies.
                 var cost = raw.Length + 40;
                 if (lines.Count > 0 && size + cost > MaxBatchCharacters)
                 {
-                    if (batches.Count < MaxBatches) batches.Add(new Batch(file, part, lines.ToArray()));
-                    else truncated++;
+                    batches.Add(new Batch(file, part, lines.ToArray()));
                     part++;
                     lines = [];
                     size = 0;
@@ -80,8 +78,7 @@ public static class GitProgressDiffBatcher
             }
             if (lines.Count > 0)
             {
-                if (batches.Count < MaxBatches) batches.Add(new Batch(file, part, lines.ToArray()));
-                else truncated++;
+                batches.Add(new Batch(file, part, lines.ToArray()));
             }
             else if (part == 1) missing++; // only unsafe or unprocessable patch lines
         }

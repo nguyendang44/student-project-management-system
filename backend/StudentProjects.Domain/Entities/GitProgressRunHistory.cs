@@ -8,5 +8,5 @@ public static class GitProgressRunHistory
         .GroupBy(r => (r.ProjectId, r.RepositoryLinkId, Base: r.BaseSha.ToLowerInvariant(), Head: r.HeadSha.ToLowerInvariant()))
         .Select(group => group.First()).ToArray();
 
-    public static bool CanRemove(GitProgressRun run) => run.Status == "FAILED";
+    public static bool CanRemove(GitProgressRun run) => run.Status is "FAILED" or "COMPLETED";
 }

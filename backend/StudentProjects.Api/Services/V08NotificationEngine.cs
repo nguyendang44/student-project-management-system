@@ -1,3 +1,4 @@
+using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
 using StudentProjects.Domain.Entities;
 using StudentProjects.Domain.Enums;
@@ -152,6 +153,22 @@ public sealed class V08NotificationEngine(IServiceScopeFactory scopeFactory, ILo
                 if (!keys.Add($"{userId:N}:{type}")) return;
                 db.Notifications.Add(new Notification { RecipientUserId = userId, Type = type, Message = message });
             }
+            // Notify the assigned lecturer once per uploaded Word report. File bytes are never loaded.
+            var weekly = scope.ServiceProvider.GetService<WeeklyReportsDbContext>();
+            if (weekly is not null)
+            {
+                try
+                {
+                    var openIds = projects.Where(p => p.Status != ProjectStatus.COMPLETED).Select(p => p.Id).ToArray();
+                    var uploads = await weekly.Reports.AsNoTracking().Where(w => openIds.Contains(w.ProjectId) && w.CreatedAt >= cutoff)
+                        .Select(w => new { w.Id, w.ProjectId, w.Title }).ToListAsync(ct);
+                    foreach (var upload in uploads)
+                        if (byProject.TryGetValue(upload.ProjectId, out var assigned))
+                            Queue(assigned.LecturerUserId, $"V08:WEEKLY:{upload.Id:N}",
+                                $"Sinh viên đã nộp báo cáo tuần: {upload.Title}. Đồ án: {progressTitles.GetValueOrDefault(assigned.TopicId, "Đồ án")}.");
+                }
+                catch (DbException) { /* Optional additive weekly schema may not be installed yet. */ }
+            }
             foreach (var p in projects)
             {
                 if (p.DeadlineAt is not DateTimeOffset deadline || p.Status == ProjectStatus.COMPLETED) continue;
@@ -251,17 +268,15 @@ public sealed class V08NotificationEngine(IServiceScopeFactory scopeFactory, ILo
                 else if (a.EntityName == "GuidanceSession" && journalMap.TryGetValue(entityId, out var j)
                     && byProject.TryGetValue(j.ProjectId, out var journalProject))
                 {
-                    if (a.Action is "GUIDANCE_LOG_CREATED" or "GUIDANCE_LOG_RESUBMITTED")
+                    if (a.Action == "GUIDANCE_LOG_CREATED")
                         Queue(j.CreatedByUserId == journalProject.StudentUserId ? journalProject.LecturerUserId : journalProject.StudentUserId,
                             $"V08:MEET:{a.Id:N}", $"Có nhật ký buổi hướng dẫn mới ngày {TimeZoneInfo.ConvertTime(j.MeetingAt, Vietnam):dd/MM/yyyy}.");
+                    else if (a.Action == "GUIDANCE_LOG_RESUBMITTED")
+                        Queue(journalProject.LecturerUserId, $"V08:MEET:{a.Id:N}", "Sinh viên đã bổ sung và gửi lại nhật ký hướng dẫn.");
                     else if (a.Action == "GUIDANCE_LOG_CHANGES_REQUESTED")
-                        Queue(journalProject.StudentUserId, $"V08:MEETOK:{a.Id:N}", "Giảng viên yêu cầu sửa nhật ký hướng dẫn. Mở nhật ký để xem góp ý và gửi lại.");
-                    else if (a.Action == "GUIDANCE_TASK_ADDED")
-                        Queue(journalProject.StudentUserId, $"V08:MEETOK:{a.Id:N}", "Giảng viên đã giao thêm đầu việc Milestone từ buổi hướng dẫn.");
+                        Queue(journalProject.StudentUserId, $"V08:MEET:{a.Id:N}", "Giảng viên yêu cầu bổ sung nhật ký hướng dẫn. Mở nhật ký để xem góp ý.");
                     else if (a.Action == "GUIDANCE_LOG_CONFIRMED")
-                        Queue(journalProject.StudentUserId, $"V08:MEETOK:{a.Id:N}", string.IsNullOrWhiteSpace(j.NextActions)
-                            ? "Giảng viên đã xác nhận một nhật ký hướng dẫn."
-                            : "Giảng viên đã xác nhận nhật ký và giao công việc cho lần hướng dẫn tiếp theo.");
+                        Queue(journalProject.StudentUserId, $"V08:MEETOK:{a.Id:N}", "Giảng viên đã xác nhận một nhật ký hướng dẫn.");
                 }
             }
             if (db.ChangeTracker.HasChanges()) await db.SaveChangesAsync(ct);

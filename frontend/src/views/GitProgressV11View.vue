@@ -1,6 +1,10 @@
 <script setup lang="ts">
+import { incompleteGit, INCOMPLETE_GIT_MESSAGE, COMPLETE_FILTERED_SCOPE_MESSAGE } from '../features/gitProgress/gitProgress.coverage'
+import ListSearch from '../components/ListSearch.vue'
+import { useListSearch } from '../composables/useListSearch'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import GitProgressSchedules from '../components/GitProgressSchedules.vue'
 import GitProgressVerificationPanel from '../components/GitProgressVerificationPanel.vue'
 import GitProgressVerificationFilter from '../components/GitProgressVerificationFilter.vue'
 import { isReview, matchesVerification, verificationCounts, type VerificationFilter } from '../features/gitProgress/gitProgress.verification'
@@ -32,7 +36,11 @@ const error = ref('')
 const info = ref('')
 const deletingId = ref('')
 let timer: ReturnType<typeof setTimeout> | undefined
-const canRun = computed(() => auth.role === 'Student' || auth.role === 'Lecturer')
+const canRun = computed(() => auth.role === 'Lecturer' || auth.role === 'Admin')
+async function refreshScheduledHistory(repoId: string) {
+  if (repoId !== repositoryId.value) return
+  try { const rows = await gitProgressApi.list(repoId); if (repositoryId.value === repoId) runs.value = rows } catch { /* The schedule panel reports its status separately. */ }
+}
 const shaOkay = (sha: string) => /^[0-9a-f]{40}$/i.test(sha)
 // GitHub returns commits newest first. When selecting inside the list, Base
 // must precede Head. The backend separately verifies real ancestry/merges.
@@ -45,7 +53,9 @@ const selected = computed(() => repos.value.find(r => r.id === repositoryId.valu
 const files = computed<GitProgressFile[]>(() => parseArray<GitProgressFile>(active.value?.filesJson))
 const evidence = computed<GitProgressEvidence[]>(() => parseArray<GitProgressEvidence>(active.value?.evidenceJson))
 const aiDiagnostics = computed<GitProgressAiDiagnostics | null>(() => active.value?.aiDiagnostics ?? null)
-const aiUnavailable = computed(() => (!!aiDiagnostics.value?.analysisStatus && aiDiagnostics.value.analysisStatus !== 'available') ||
+const aiIncomplete = computed(() => incompleteGit(active.value))
+const completeFilteredScope = computed(() => active.value?.status === 'COMPLETED' && !aiIncomplete.value && (aiDiagnostics.value?.skippedLines ?? 0) > 0)
+const aiUnavailable = computed(() => aiIncomplete.value || (!!aiDiagnostics.value?.analysisStatus && aiDiagnostics.value.analysisStatus !== 'available') ||
   aiDiagnostics.value?.featureReportStatus === 'error')
 const rejectionLabels: { key: keyof GitProgressAiDiagnostics['rejections']; label: string }[] = [
   { key: 'unknownId', label: 'Mã bằng chứng AI không tồn tại' },
@@ -73,6 +83,7 @@ const aiDiagnosticSummary = computed(() => {
   if (d.analysisStatus === 'timeout') return 'Ollama quá thời gian chờ. Dữ kiện Git vẫn được giữ; bật Ollama rồi phân tích lại cùng cặp commit.'
   if (d.analysisStatus === 'connection-error') return 'Không kết nối được Ollama. Dữ kiện Git vẫn được giữ; kiểm tra Ollama rồi phân tích lại.'
   if (d.analysisStatus === 'invalid-response') return 'Ollama trả phản hồi lỗi hoặc sai cấu trúc. Dữ kiện Git vẫn được giữ; có thể phân tích lại.'
+  if (aiIncomplete.value) return INCOMPLETE_GIT_MESSAGE
   if (d.sentFiles === 0) return 'Không có đoạn diff phù hợp được gửi cho Ollama.'
   if (evidence.value.some(x => x.source === 'diff-work-report'))
     return 'Báo cáo gom các thao tác GitHub liên quan thành mục công việc theo bằng chứng Git. Xem mức xác minh riêng của từng nhóm.'
@@ -127,10 +138,10 @@ const verificationFilter = ref<VerificationFilter>('all')
 watch(() => active.value?.id, () => { verificationFilter.value = 'all' })
 const reviewItems = computed(() => evidence.value.filter(isReview))
 const verificationTotals = computed(() => verificationCounts([...workItems.value.map(x => x.item), ...reviewItems.value]))
-const filteredReviews = computed(() => reviewItems.value.filter(item => matchesVerification(item, verificationFilter.value)))
+const filteredReviews = computed(() => reviewItems.value.filter(item => matchesVerification(item, verificationFilter.value) && listMatches(item)))
 const evidenceGroups = computed(() => {
   const groups = new Map<string, DisplayWork[]>()
-  for (const row of workItems.value.filter(row => matchesVerification(row.item, verificationFilter.value))) {
+  for (const row of workItems.value.filter(row => matchesVerification(row.item, verificationFilter.value) && listMatches(row.item))) {
     const area = row.item.area || areaFromPath(row.item.file)
     if (!groups.has(area)) groups.set(area, [])
     groups.get(area)!.push(row)
@@ -198,7 +209,7 @@ async function retryAi() {
   manualShaMode.value = true
   baseSha.value = active.value.baseSha
   headSha.value = active.value.headSha
-  await start()
+  await start(!active.value.modelName.includes('|gp-web-v5.5'))
 }
 function downloadReport() {
   if (!active.value) return
@@ -283,7 +294,8 @@ async function show(id: string) {
   catch (e) { error.value = failure(e) }
 }
 async function removeFailed(run: GitProgressRunListItem) {
-  if (run.status !== 'FAILED' || !canRun.value || deletingId.value || busy.value) return
+  if (!['FAILED', 'COMPLETED'].includes(run.status) || !canRun.value || deletingId.value || busy.value) return
+  if (!window.confirm('Xóa kết quả phân tích này khỏi lịch sử? Bản nộp Word và repository sẽ được giữ nguyên.')) return
   const requestedRepository = repositoryId.value
   deletingId.value = run.id; error.value = ''; info.value = ''
   try {
@@ -294,18 +306,18 @@ async function removeFailed(run: GitProgressRunListItem) {
       stopPolling(); active.value = null
       if (runs.value[0]) await show(runs.value[0].id)
     }
-    info.value = 'Đã xóa báo cáo lỗi khỏi lịch sử.'
+    info.value = 'Đã xóa kết quả phân tích khỏi lịch sử.'
   } catch (e) { if (repositoryId.value === requestedRepository) error.value = failure(e) }
   finally { deletingId.value = '' }
 }
-async function start() {
+async function start(force = true) {
   if (!ready.value || busy.value) return
   busy.value = true; error.value = ''; info.value = ''
   try {
-    const created = await gitProgressApi.start(repositoryId.value, baseSha.value.trim(), headSha.value.trim())
+    const created = await gitProgressApi.start(repositoryId.value, baseSha.value.trim(), headSha.value.trim(), force, force ? undefined : active.value?.id)
     runs.value = await gitProgressApi.list(repositoryId.value)
     await show(created.id)
-    info.value = created.cached ? 'Đã mở báo cáo đã lưu.' : 'Đã ghi nhận yêu cầu; backend đang so sánh Git diff và gọi Ollama.'
+    info.value = created.status === 'RUNNING' ? 'Lượt phân tích này đang chạy. Kết quả sẽ tự cập nhật.' : force ? 'Đã tạo lượt phân tích mới; backend đang lấy Git diff và gọi Ollama.' : 'Đã xếp hàng phân tích tiếp; các đoạn đã đọc được giữ lại.'
   } catch (e) { error.value = failure(e) }
   finally { busy.value = false }
 }
@@ -313,6 +325,8 @@ watch(projectId, () => { void loadRepos() })
 watch(repositoryId, () => { void loadHistory() })
 onMounted(() => { void loadProjects() })
 onUnmounted(stopPolling)
+
+const { listQuery, canSearch, filterList, matches: listMatches } = useListSearch(true)
 </script>
 
 <template>
@@ -326,13 +340,13 @@ onUnmounted(stopPolling)
     <p v-if="error" class="alert err" role="alert">{{ error }}</p>
     <p v-if="info" class="alert" role="status">{{ info }}</p>
     <div class="gp-controls panel">
-      <label>Project
-        <select v-model="projectId" :disabled="loading">
-          <option v-for="p in projects" :key="p.id" :value="p.id">{{ p.id }}</option>
+      <label class="gp-project">Project
+        <select aria-label="Project" v-model="projectId" :disabled="loading">
+          <option v-for="p in projects" :key="p.id" :value="p.id">{{ p.topicTitle || 'Đồ án chưa đặt tên' }} · {{ p.studentName || 'Chưa có tên sinh viên' }}</option>
         </select>
       </label>
-      <label>Repository
-        <select v-model="repositoryId" :disabled="loading">
+      <label class="gp-repository">Repository
+        <select aria-label="Repository" v-model="repositoryId" :disabled="loading">
           <option v-for="r in repos" :key="r.id" :value="r.id">{{ r.repositoryUrl }}</option>
         </select>
       </label>
@@ -340,7 +354,7 @@ onUnmounted(stopPolling)
         <input v-model="manualShaMode" type="checkbox" :disabled="busy || loading" />
         Nhập SHA thủ công (ngoài 20 commit gần nhất)
       </label>
-      <label>Commit cũ (Base)
+      <label class="gp-base">Commit cũ (Base)
         <input v-if="manualShaMode" v-model.trim="baseSha" placeholder="SHA đủ 40 ký tự" autocomplete="off"
           :disabled="busy || loading" />
         <select v-else v-model="baseSha" :disabled="busy || loading || commits.length < 2">
@@ -348,7 +362,7 @@ onUnmounted(stopPolling)
           <option v-for="c in commits" :key="c.sha" :value="c.sha">{{ formatCommitChoice(c) }}</option>
         </select>
       </label>
-      <label>Commit mới (Head)
+      <label class="gp-head">Commit mới (Head)
         <input v-if="manualShaMode" v-model.trim="headSha" placeholder="SHA đủ 40 ký tự" autocomplete="off"
           :disabled="busy || loading" />
         <select v-else v-model="headSha" :disabled="busy || loading || commits.length < 2">
@@ -359,40 +373,44 @@ onUnmounted(stopPolling)
       <p v-if="!manualShaMode && commits.length > 0 && !commitOrderOkay" class="gp-selection-error">
         Commit cũ phải nằm trước commit mới trong danh sách GitHub.
       </p>
-      <button :disabled="!ready || busy || loading" @click="start">{{ busy ? 'Đang gửi...' : 'Phân tích tiến độ' }}</button>
-      <button class="secondary" :disabled="loading || !repositoryId" @click="loadHistory">Làm mới</button>
+      <button class="gp-analyze" :disabled="!ready || busy || loading" @click="start(true)">{{ busy ? 'Đang gửi...' : 'Phân tích tiến độ' }}</button>
+      <button class="secondary gp-refresh" :disabled="loading || !repositoryId" @click="loadHistory">Làm mới</button>
+      <GitProgressSchedules v-if="canRun && projectId" :key="projectId" :project-id="projectId"
+        :repository-id="repositoryId" :reports="runs" @reports-changed="refreshScheduledHistory" />
     </div>
     <p class="hint">Danh sách lấy tối đa 20 commit gần nhất của branch mặc định trên GitHub (SHA · nội dung · tác giả · ngày).
       Mặc định chọn 2 commit mới nhất. Có thể bật nhập SHA thủ công để so sánh mốc cũ hơn.
       Backend luôn xác minh commit mới là hậu duệ của commit cũ trước khi phân tích.</p>
+
     <div v-if="repositoryId" class="gp-columns">
       <section class="panel history">
         <h3>Lịch sử báo cáo đã lưu</h3>
         <p v-if="!runs.length">Chưa có báo cáo.</p>
         <p class="hint">Mỗi cặp commit chỉ hiển thị bản được lưu mới nhất, kể cả khi khác phiên bản AI.</p>
-        <div v-for="run in runs" :key="run.id" class="history-row">
+        <ListSearch v-if="canSearch" v-model="listQuery" :items="[...runs, ...files, ...workItems.map(row => row.item), ...reviewItems]" label="Tìm kiếm lịch sử và nội dung Git" /><div v-for="run in filterList(runs)" :key="run.id" class="history-row">
           <button class="history-item" :class="{ active: active?.id === run.id }" @click="show(run.id)">
             <b>{{ run.baseSha.slice(0, 9) }} → {{ run.headSha.slice(0, 9) }}</b>
-            <small>{{ run.status }} · {{ fmt(run.createdAt) }}</small>
+            <small>{{ run.status === 'COMPLETED' && run.partialCoverage ? 'Phân tích chưa đầy đủ' : run.status === 'COMPLETED' && (run.filteredLines ?? 0) > 0 ? COMPLETE_FILTERED_SCOPE_MESSAGE : run.status }} · {{ fmt(run.createdAt) }}</small>
           </button>
-          <button v-if="run.status === 'FAILED' && canRun" class="remove-failed" :disabled="!!deletingId || busy || loading" @click="removeFailed(run)">
-            {{ deletingId === run.id ? 'Đang xóa…' : 'Xóa báo cáo lỗi' }}
+          <button v-if="['FAILED', 'COMPLETED'].includes(run.status) && canRun" class="remove-failed" :disabled="!!deletingId || busy || loading" @click="removeFailed(run)">
+            {{ deletingId === run.id ? 'Đang xóa…' : 'Xóa kết quả' }}
           </button>
         </div>
       </section>
       <section class="panel results">
         <template v-if="active">
           <h3>Báo cáo · {{ active.baseSha.slice(0, 8) }} → {{ active.headSha.slice(0, 8) }}</h3>
-          <p>Trạng thái: <strong>{{ active.status }}</strong> · {{ fmt(active.completedAt) }}</p>
+          <p>Trạng thái: <strong>{{ active.status === 'COMPLETED' && aiIncomplete ? 'Phân tích chưa đầy đủ' : completeFilteredScope ? COMPLETE_FILTERED_SCOPE_MESSAGE : active.status }}</strong> · {{ fmt(active.completedAt) }}</p>
           <p v-if="['PENDING', 'RUNNING'].includes(active.status)">Backend đang xử lý. Kết quả sẽ tự cập nhật.</p>
+          <p v-if="active.status === 'RUNNING' && aiDiagnostics?.plannedBatches" role="status">Đã đọc {{ aiDiagnostics.completedBatches }}/{{ aiDiagnostics.plannedBatches }} đoạn diff. Tiến trình được lưu sau mỗi đoạn.</p>
           <p v-if="active.status === 'FAILED'" class="alert err">{{ active.errorMessage }}</p>
           <template v-if="active.status === 'COMPLETED'">
             <button class="secondary" @click="downloadReport">Tải kết quả JSON</button>
-            <p v-if="aiDiagnostics?.analysisStatus && aiDiagnostics.analysisStatus !== 'available'" class="alert" role="status">
+            <p v-if="aiUnavailable" class="alert" role="status">
               {{ aiDiagnosticSummary }} Báo cáo Git hoàn tất, phần AI chưa hoàn tất.
             </p>
             <button v-if="aiUnavailable && canRun" class="secondary" :disabled="busy || loading" @click="retryAi">
-              Thử lại AI cho báo cáo này
+              Phân tích tiếp các đoạn còn lại
             </button>
             <div class="metrics">
               <div><b>{{ active.totalCommits }}</b><small>Commit mới</small></div>
@@ -400,11 +418,13 @@ onUnmounted(stopPolling)
               <div><b>+{{ active.additions }}</b><small>Dòng thêm</small></div>
               <div><b>-{{ active.deletions }}</b><small>Dòng xóa</small></div>
             </div>
+            <p v-if="aiIncomplete" class="alert err" role="alert">{{ INCOMPLETE_GIT_MESSAGE }}</p>
+            <p v-if="completeFilteredScope" class="hint" role="status">{{ COMPLETE_FILTERED_SCOPE_MESSAGE }}. Đã lọc {{ aiDiagnostics?.skippedLines }} dòng vì an toàn hoặc độ dài; các dòng này không được gửi AI hoặc dùng làm bằng chứng.</p>
             <p>{{ active.summary }}</p>
-            <p class="hint">AI {{ active.modelName }}
+            <p class="hint">AI {{ active.modelName.split('|run:')[0] }}
               <span v-if="!aiUnavailable">· đã gửi đoạn diff của {{ active.sentFiles }} file.</span>
               <span v-else>· chưa hoàn tất lượt phân tích.</span>
-              <span v-if="active.partialCoverage">Phạm vi GitHub trả về có thể chưa đầy đủ.</span>
+              <span v-if="active.partialCoverage">Phạm vi phân tích chưa đầy đủ; xem chi tiết bên dưới.</span>
             </p>
             <p v-if="compareLink()"><a :href="compareLink()" target="_blank" rel="noopener noreferrer">Xem đối chiếu gốc trên GitHub</a></p>
             <p v-if="aiDiagnostics?.contextStatus" class="hint">
@@ -427,7 +447,6 @@ onUnmounted(stopPolling)
                   <template v-if="aiDiagnostics.coverageStatus === 'partial'">
                     Phân tích một phần:
                     {{ aiDiagnostics.missingPatchFiles ?? 0 }} file thiếu patch,
-                    {{ aiDiagnostics.skippedLines ?? 0 }} dòng được giữ lại ngoài prompt vì an toàn/độ dài,
                     {{ aiDiagnostics.truncatedBatches ?? 0 }} đoạn vượt giới hạn,
                     {{ aiDiagnostics.failedBatches ?? 0 }} lượt gọi chưa hoàn tất.
                   </template>
@@ -435,6 +454,7 @@ onUnmounted(stopPolling)
                     Không có patch văn bản phù hợp để gửi cho AI.
                   </template>
                   <template v-else>Không còn đoạn patch an toàn nào bị bỏ qua trong số file đủ điều kiện.</template>
+                  <span v-if="(aiDiagnostics.skippedLines ?? 0) > 0"> Đã lọc {{ aiDiagnostics.skippedLines }} dòng vì an toàn hoặc độ dài; không gửi AI, không dùng làm bằng chứng và không phải đoạn còn chờ phân tích.</span>
                 </p>
                 <div v-if="!aiUnavailable" class="gp-diag-metrics">
                   <span>Diff đã đọc: <b>{{ aiDiagnostics.sentFiles }} file</b></span>
@@ -555,7 +575,7 @@ onUnmounted(stopPolling)
               <p class="hint">Phân nhóm theo đường dẫn nguồn, không suy ra mức hoàn thành. Chỉ xác nhận dòng được thêm; kiểm thử có mã không đồng nghĩa đã chạy đạt.</p>
               <section v-for="group in supplementalGroups" :key="group.label">
                 <h5>{{ group.label }} · {{ group.items.length }} chi tiết</h5>
-                <article v-for="(extra, j) in group.items" :key="j" class="evidence">
+                <article v-for="(extra, j) in filterList(group.items)" :key="j" class="evidence">
                   <p>{{ extra.description }}</p>
                   <small>{{ extra.file }}</small>
                   <pre>{{ extra.evidence }}</pre>
@@ -569,7 +589,7 @@ onUnmounted(stopPolling)
                 không được đưa vào danh sách chi tiết theo chính sách đường dẫn/bản sao lưu.
                 Số liệu Git ở trên vẫn bao gồm các file đó.
               </p>
-              <div v-for="f in files" :key="f.path" class="file-line">
+              <div v-for="f in filterList(files)" :key="f.path" class="file-line">
                 <span>{{ f.status }} · {{ f.path }}</span>
                 <small>+{{ f.additions }} / -{{ f.deletions }}</small>
               </div>
@@ -587,12 +607,15 @@ onUnmounted(stopPolling)
 .git-progress-v11 h2 { margin: .3rem 0; }
 .git-progress-v11 header small,.hint { color: var(--text-muted,#64748b); font-size: .9rem; }
 .panel { padding: 1rem; border-radius: 10px; border: 1px solid #cbd5e1; }
-.gp-controls { display: flex; flex-wrap: wrap; align-items: end; gap: .8rem; }
-.gp-controls label { flex: 1 1 220px; display: grid; gap: .4rem; }
+.gp-controls { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)) auto auto; align-items:end; gap:.8rem; }
+.gp-controls .gp-project { grid-column:1 / 3; }.gp-controls .gp-repository { grid-column:3 / 5; }
+.gp-base { grid-column:1; }.gp-head { grid-column:2; }.gp-analyze { grid-column:3; }.gp-refresh { grid-column:4; }
+@media(max-width:900px) { .gp-controls { grid-template-columns:repeat(2,minmax(0,1fr)); }.gp-controls .gp-project,.gp-controls .gp-repository { grid-column:1 / -1; }.gp-analyze { grid-column:1; }.gp-refresh { grid-column:2; } }
+.gp-controls label { min-width:0; display: grid; gap: .4rem; }
 .gp-controls input,.gp-controls select { min-height: 38px; padding: .5rem; background: var(--surface,#fff); color: inherit; border: 1px solid #94a3b8; border-radius: 6px; width: 100%; }
-.gp-controls .gp-manual-toggle { flex: 1 1 100%; display: flex; align-items: center; gap: .5rem; }
+.gp-controls .gp-manual-toggle { grid-column:1 / -1; display:flex; align-items: center; gap: .5rem; }
 .gp-controls .gp-manual-toggle input { min-height: 0; width: auto; }
-.gp-selection-error { flex-basis: 100%; margin: 0; color: #b91c1c; font-size: .9rem; }
+.gp-selection-error { grid-column:1 / -1; margin: 0; color: #b91c1c; font-size: .9rem; }
 button { cursor: pointer; padding: .65rem .8rem; background: #1d4ed8; border: 0; border-radius: 6px; color: white; }
 button:disabled { opacity: .55; cursor: default; }
 button.secondary { background: #475569; }

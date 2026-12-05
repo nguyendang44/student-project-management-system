@@ -19,7 +19,7 @@ public sealed record WordComparisonRow(int Id, string Claim, string Status, IRea
     IReadOnlyList<string>? SupportedAspects = null, IReadOnlyList<string>? MissingAspects = null,
     string? AssessmentMode = null);
 public sealed record WordComparisonResult(decimal Score, int Full, int Partial, int Missing,
-    IReadOnlyList<WordComparisonRow> Items);
+    IReadOnlyList<WordComparisonRow> Items, string? GitCoverageWarning = null);
 
 public static partial class GitProgressWordComparison
 {

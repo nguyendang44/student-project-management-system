@@ -1,7 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import ListSearch from './ListSearch.vue'
+import { useListSearch } from '../composables/useListSearch'
+import { computed, onActivated, onMounted, ref, watch } from 'vue'
 import { useAuthStore } from '../stores/auth'
-import { RouterLink } from 'vue-router'
+import { RouterLink,useRoute,useRouter } from 'vue-router'
+const props = defineProps<{ embedded?:boolean }>()
+const route = useRoute(),router = useRouter()
 import { HttpError } from '../api/client'
 import { sortMilestonesForDisplay } from '../features/progress/sortMilestones'
 // V0712_SORT_MILESTONES
@@ -61,14 +65,23 @@ async function refresh() {
   try {
     const data = await projectProgressApi.projects()
     projects.value = data
-    const next = data.some(p => p.id === projectId.value) ? projectId.value : (data[0]?.id || '')
+    const incoming = props.embedded && typeof route.query.projectId === 'string' ? route.query.projectId : ''
+    const next = data.some(p => p.id === incoming) ? incoming : data.some(p => p.id === projectId.value) ? projectId.value : (data[0]?.id || '')
     if (next === projectId.value) await loadMilestones(next)
     else projectId.value = next
   } catch (e) { error.value = errorText(e) }
   finally { loading.value = false }
 }
-watch(projectId, id => { void loadMilestones(id) })
-onMounted(() => { void refresh() })
+watch(projectId,id => {
+  void loadMilestones(id)
+  if (props.embedded && route.path === '/project-hub' && (route.query.tab === 'projects' || !route.query.tab) && id && route.query.projectId !== id)
+    void router.replace({ path:route.path,query:{ ...route.query,projectId:id,milestoneId:undefined },hash:route.hash })
+})
+watch(() => route.query.projectId,id => { if (props.embedded && typeof id === 'string' && projects.value.some(p => p.id === id)) projectId.value = id })
+onMounted(() => { if (!props.embedded) void refresh() })
+onActivated(() => { if (props.embedded) void refresh() })
+
+const { listQuery, canSearch, filterList } = useListSearch(true)
 </script>
 
 <template>
@@ -121,12 +134,12 @@ onMounted(() => { void refresh() })
         <h4>Chi tiết Milestones</h4>
         <RouterLink :to="{ path: '/milestones', query: { projectId } }">Mở quản lý Milestone</RouterLink>
       </div>
-      <p v-if="loadingMilestones">Đang tải Milestone…</p>
+      <ListSearch v-if="canSearch" v-model="listQuery" :items="milestones" label="Tìm kiếm Milestone" /><p v-if="loadingMilestones">Đang tải Milestone…</p>
       <div v-else class="table-scroller">
         <table class="spms-milestones-table">
           <thead><tr><th>Milestone</th><th>Tiến độ</th><th>Trạng thái</th></tr></thead>
           <tbody>
-            <tr v-for="m in milestones" :key="m.id">
+            <tr v-for="m in filterList(milestones)" :key="m.id">
               <td><strong>{{m.title}}</strong><div class="spms-desc">{{m.description}}</div></td>
               <td>{{m.percentComplete}}%</td>
               <td>{{milestoneStatus(m)}}</td>

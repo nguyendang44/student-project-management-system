@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using System.Data.Common;
+using System.Data;
 using System.Xml;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.EntityFrameworkCore;
@@ -17,6 +18,7 @@ public static class WeeklyReportsEndpoints
         api.MapPost("/projects/{projectId:guid}/weekly-reports", Submit)
             .RequireAuthorization(p => p.RequireRole("Student"));
         api.MapGet("/weekly-reports/{id:guid}/file", Download);
+        api.MapDelete("/weekly-reports/{id:guid}", Delete);
     }
 
     private static async Task<IResult> List(Guid projectId, ClaimsPrincipal user,
@@ -33,14 +35,19 @@ public static class WeeklyReportsEndpoints
                 x.WeekStart, x.WeekEnd, x.Summary, x.FileName, x.FileSize, x.CreatedAt }).ToListAsync(ct);
         var ids = items.Select(i => i.Id).ToArray();
         var latest = new Dictionary<Guid, WordComparisonHistory>();
+        var comparisonStateKnown = false;
         try {
             var rows = await weekly.Comparisons.AsNoTracking().Where(c => c.WeeklyReportId != null && ids.Contains(c.WeeklyReportId.Value))
                 .OrderByDescending(c => c.CompletedAt).ThenByDescending(c => c.Id)
                 .Select(c => new WordComparisonHistory { Id = c.Id, WeeklyReportId = c.WeeklyReportId, Score = c.Score, CompletedAt = c.CompletedAt }).ToListAsync(ct);
             latest = rows.GroupBy(c => c.WeeklyReportId!.Value).ToDictionary(g => g.Key, g => g.First());
+            comparisonStateKnown = true;
         } catch (DbException) { /* Existing uploads stay accessible before the additive history schema is applied. */ }
         return Results.Ok(new { total, items = items.Select(i => new {
             i.Id, i.ProjectId, i.StudentUserId, i.GitProgressRunId, i.Title, i.WeekStart, i.WeekEnd, i.Summary, i.FileName, i.FileSize, i.CreatedAt,
+            hasComparison = comparisonStateKnown ? (bool?)latest.ContainsKey(i.Id) : null,
+            canDelete = comparisonStateKnown && (user.IsInRole("Admin") || user.IsInRole("Lecturer") ||
+                WeeklyReportRules.CanSubmit(project, user) && i.StudentUserId == WeeklyReportRules.Actor(user) && !latest.ContainsKey(i.Id)),
             lastComparisonId = latest.TryGetValue(i.Id, out var c) ? (Guid?)c.Id : null,
             lastComparisonScore = latest.TryGetValue(i.Id, out var score) ? (decimal?)score.Score : null,
             lastComparedAt = latest.TryGetValue(i.Id, out var date) ? (DateTimeOffset?)date.CompletedAt : null }) });
@@ -102,6 +109,44 @@ public static class WeeklyReportsEndpoints
         }
     }
 
+    private static async Task<IResult> Delete(Guid id, ClaimsPrincipal user, StudentProjectsDbContext db,
+        WeeklyReportsDbContext weekly, CancellationToken ct)
+    {
+        try {
+            // SQL Server serializes the eligibility check and deletion against concurrent
+            // comparison inserts. Tests use the nonrelational provider without a transaction.
+            await using var transaction = weekly.Database.IsRelational()
+                ? await weekly.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct) : null;
+            var item = await weekly.Reports.AsNoTracking().Where(x => x.Id == id)
+                .Select(x => new { x.ProjectId, x.StudentUserId }).FirstOrDefaultAsync(ct);
+            if (item is null) return Results.NotFound();
+            var project = await db.Projects.AsNoTracking().FirstOrDefaultAsync(x => x.Id == item.ProjectId, ct);
+            if (project is null || !WeeklyReportRules.CanRead(project, user)) return Results.Forbid();
+            var canManage = user.IsInRole("Admin") || user.IsInRole("Lecturer") && project.LecturerUserId == WeeklyReportRules.Actor(user);
+            if (!canManage && (!WeeklyReportRules.CanSubmit(project, user) || item.StudentUserId != WeeklyReportRules.Actor(user)))
+                return Results.Forbid();
+            var assessments = await weekly.Comparisons.AsNoTracking().Where(x => x.WeeklyReportId == id).Select(x => x.Id).ToListAsync(ct);
+            if (!canManage && assessments.Count > 0) return Results.Conflict(new {
+                message = "Bản Word đã có kết quả đối chiếu được lưu. Sinh viên không thể xóa; hãy liên hệ giảng viên." });
+            // Preserve historical scores, original text and citations. Only detach the
+            // optional file link before removing the submission and binary Word file.
+            foreach (var assessmentId in assessments) {
+                var history = new WordComparisonHistory { Id = assessmentId };
+                weekly.Attach(history);
+                weekly.Entry(history).Property(x => x.WeeklyReportId).CurrentValue = null;
+                weekly.Entry(history).Property(x => x.WeeklyReportId).IsModified = true;
+            }
+            if (assessments.Count > 0) await weekly.SaveChangesAsync(ct);
+            weekly.Reports.Remove(new WeeklyReport { Id = id });
+            await weekly.SaveChangesAsync(ct);
+            if (transaction is not null) await transaction.CommitAsync(ct);
+            return Results.NoContent();
+        }
+        catch (Exception e) when (e is DbException or DbUpdateException) {
+            return Results.Json(new { message = "Chưa xóa được bản Word. Dữ liệu có thể vừa thay đổi; hãy làm mới và thử lại. Kiểm tra database nếu lỗi tiếp tục." }, statusCode: 409);
+        }
+    }
+
     private static async Task<IResult> Download(Guid id, HttpContext http, ClaimsPrincipal user,
         StudentProjectsDbContext db, WeeklyReportsDbContext weekly, CancellationToken ct)
     {
@@ -111,9 +156,10 @@ public static class WeeklyReportsEndpoints
         var project = await db.Projects.AsNoTracking().FirstOrDefaultAsync(x => x.Id == item.ProjectId, ct);
         if (project is null) return Results.NotFound();
         if (!WeeklyReportRules.CanRead(project, user)) return Results.Forbid();
-        var bytes = await weekly.Reports.AsNoTracking().Where(x => x.Id == id).Select(x => x.FileContent).SingleAsync(ct);
+        var file = await weekly.Reports.AsNoTracking().Where(x => x.Id == id).Select(x => new { x.FileContent }).FirstOrDefaultAsync(ct);
+        if (file is null) return Results.NotFound();
         http.Response.Headers.CacheControl = "no-store";
         http.Response.Headers.XContentTypeOptions = "nosniff";
-        return Results.File(bytes, WeeklyReportRules.ContentType, fileDownloadName: item.FileName);
+        return Results.File(file.FileContent, WeeklyReportRules.ContentType, fileDownloadName: item.FileName);
     }
 }

@@ -58,8 +58,30 @@ public sealed class GitProgressWorker(IServiceScopeFactory scopes, ILogger<GitPr
                 .CompareAsync(owner, repo, run.BaseSha, run.HeadSha, ct);
             var codeContext = await RepositoryContextBuilder.ReadAsync(
                 services.GetRequiredService<GitHubSnapshotClient>(), owner, repo, diff, ct);
+            var checkpoint = GitProgressAnalysisCheckpoint.Read(run.EvidenceJson);
+            var pendingPlan = GitProgressDiffBatcher.Build(diff.Files);
             var attempt = await GitProgressAiAvailability.RunAsync(
-                token => services.GetRequiredService<AiGitProgressClient>().AnalyzeAsync(diff, token, codeContext), ct);
+                token => services.GetRequiredService<AiGitProgressClient>().AnalyzeAsync(diff, token, codeContext, checkpoint,
+                    async progress =>
+                    {
+                        checkpoint = progress;
+                        var done = progress.Completed.Select(x => x.Index).ToHashSet();
+                        var sent = pendingPlan.Batches.Select((b, i) => (b, i)).Where(x => done.Contains(x.i)).ToArray();
+                        var fullyRead = pendingPlan.Batches.Select((b, i) => (b, i)).GroupBy(x => x.b.File.Path)
+                            .Count(g => g.All(x => done.Contains(x.i)));
+                        var live = new ProgressReportDiagnostics(sent.Select(x => x.b.File.Path).Distinct().Count(),
+                            progress.Completed.Sum(x => x.RawItems), progress.Completed.Sum(x => x.Candidates),
+                            progress.Completed.Sum(x => x.Verified.Count), 0,
+                            new(0, 0, 0, 0, 0, 0, 0), 0, 0, 0, 0, "not-requested",
+                            AnalysisStatus: "available", EligibleFiles: pendingPlan.EligibleFiles,
+                            FullyAnalyzedFiles: fullyRead, MissingPatchFiles: pendingPlan.MissingPatchFiles,
+                            PlannedBatches: pendingPlan.Batches.Count, CompletedBatches: progress.Completed.Count,
+                            SkippedLines: pendingPlan.OmittedLines, CoverageStatus: "running",
+                            GitSourcePartialCoverage: diff.PartialCoverage);
+                        run.EvidenceJson = GitProgressDiagnostics.Write([], live, progress);
+                        run.Summary = $"Đang đọc diff: {progress.Completed.Count}/{pendingPlan.Batches.Count} đoạn. Tiến trình đã được lưu để tiếp tục sau gián đoạn.";
+                        await db.SaveChangesAsync(token);
+                    }), ct);
             var ai = attempt.Result;
             if (attempt.Status != "available")
                 logger.LogWarning("Git progress {RunId}: AI unavailable ({Status}); retaining Git facts", id, attempt.Status);
@@ -96,17 +118,17 @@ public sealed class GitProgressWorker(IServiceScopeFactory scopes, ILogger<GitPr
             run.Additions = diff.RawAdditions;
             run.Deletions = diff.RawDeletions;
             run.SentFiles = ai.SentFiles;
-            run.PartialCoverage = diff.PartialCoverage;
+            run.PartialCoverage = diff.PartialCoverage || ai.CoverageStatus != "complete" || attempt.Status != "available";
             // Persist metadata and screened citations, never raw Git patches / secrets.
-            run.FilesJson = JsonSerializer.Serialize(diff.Files.Take(100).Select(f => new
+            run.FilesJson = JsonSerializer.Serialize(diff.Files.Select(f => new
                 { path = f.Path, status = f.Status, additions = f.Additions, deletions = f.Deletions }));
             // Keep Git-derived facts available as a report fallback.
             var features = GitProgressFeatureSynthesis.Extract(diff.Files);
             // Ask Ollama to group the verified changed lines into user-facing features.
             // A release may contain many independent features; related UI/API/service/test
-            // lines can become one feature card. Only validated observations and their
-            // changed lines are passed to grouping.
-            var featureEvidenceSet = GitProgressFeatureReport.BuildEvidence(ai.FeatureEvidence ?? [], []);
+            // lines can become one feature card. Exact safe added lines already read
+            // by Ollama are passed to grouping, with screened observations when available.
+            var featureEvidenceSet = GitProgressFeatureReport.BuildEvidence((ai.FeatureEvidence ?? []).Where(e => !GitProgressInputPolicy.IsSupportingPath(e.File)).ToArray(), []);
             var featureEvidence = featureEvidenceSet.Items;
             var featureReport = new ProgressAiFeatureReportResult([], 0, 0, 0,
                 featureEvidence.Count == 0 ? "empty" : "not-requested");
@@ -125,6 +147,7 @@ public sealed class GitProgressWorker(IServiceScopeFactory scopes, ILogger<GitPr
                         id, ex.GetType().Name);
                 }
             }
+            var supportingWork = GitProgressFeatureReport.BuildSupportingWork(ai.FeatureEvidence ?? []);
             var aiVerified = ai.RuleBasedFallback ? 0 : ai.Items.Count;
             // Always ground GitHub V10 operations in exact GET/POST/DELETE route
             // mappings. The earlier route-only check missed model groups that
@@ -147,6 +170,7 @@ public sealed class GitProgressWorker(IServiceScopeFactory scopes, ILogger<GitPr
                 : routeFallback.Count > 0 ? routeFallback : featureReport.Items;
             IReadOnlyList<ProgressAiFeature> displayedFeatures = displayedCandidates
                 .Where(f => f.Verification?.Level != "red").ToArray();
+            displayedFeatures = displayedFeatures.Concat(supportingWork).ToArray();
             var observations = githubRoutes.Count > 0
                 ? GitProgressFeatureReport.BuildAi(githubWork.Where(f => f.Verification?.Level != "red").ToArray(),
                         groupedGitHubWork ? "diff-work-report" : "diff-feature-report")
@@ -155,6 +179,7 @@ public sealed class GitProgressWorker(IServiceScopeFactory scopes, ILogger<GitPr
                     ? GitProgressFeatureReport.BuildAi(displayedFeatures,
                         routeFallback.Count > 0 ? "diff-feature-report" : "ai-feature-report").ToList()
                     : GitProgressFeatureReport.Build(features, []).ToList();
+            if (githubRoutes.Count > 0) observations.AddRange(GitProgressFeatureReport.BuildAi(supportingWork, offset: displayedFeatures.Count));
             // Keep old evidence comments only as a fallback/audit view. When the AI
             // feature report is available, don't flood the student-facing report with
             // a second flat list of code-line observations.
@@ -168,9 +193,9 @@ public sealed class GitProgressWorker(IServiceScopeFactory scopes, ILogger<GitPr
                 }));
             observations.AddRange(GitProgressFeatureReport.BuildReviews(featureReport.NeedsReview.Concat(
                 displayedCandidates.Where(f => f.Verification?.Level == "red"))));
-            // Store ONLY aggregate diagnostic counters as a private metadata row in
-            // EvidenceJson. GET strips it before returning normal work items. This
-            // needs no migration and never persists Ollama text or diff snippets.
+            // GET strips diagnostic/checkpoint rows from normal work items. Only
+            // screened observations can enter a private resume checkpoint; raw
+            // model responses, prompts and complete patches are never persisted.
             var reportDiagnostics = new ProgressReportDiagnostics(
                 ai.SentFiles, ai.RawItemCount, ai.CandidateCount, aiVerified,
                 ai.RuleBasedFallback ? ai.Items.Count : 0,
@@ -184,8 +209,10 @@ public sealed class GitProgressWorker(IServiceScopeFactory scopes, ILogger<GitPr
                 ai.SkippedLines, ai.TruncatedBatches, ai.CoverageStatus,
                 featureReport.RawItems, featureReport.ParsedItems, featureReport.Items.Count,
                 featureReport.RejectedEvidence, featureReport.Status, featureEvidence.Count,
-                featureEvidenceSet.Omitted);
-            run.EvidenceJson = GitProgressDiagnostics.Write(observations, reportDiagnostics);
+                featureEvidenceSet.Omitted, GitSourcePartialCoverage: diff.PartialCoverage);
+            run.PartialCoverage = GitProgressCoverage.IsIncomplete(reportDiagnostics, run.PartialCoverage);
+            run.EvidenceJson = GitProgressDiagnostics.Write(observations, reportDiagnostics,
+                run.PartialCoverage ? ai.Checkpoint ?? checkpoint : null);
             run.Summary = GitProgressEvidencePolicy.ComposeSummary(diff, ai.SentFiles, aiVerified,
                 attempt.Status == "available" && ai.CompletedBatches > 0);
             if (attempt.Status == "available")
@@ -196,6 +223,8 @@ public sealed class GitProgressWorker(IServiceScopeFactory scopes, ILogger<GitPr
                           $"{ai.SkippedLines} dòng bị ẩn do an toàn/độ dài, " +
                           $"{ai.TruncatedBatches} đoạn vượt giới hạn, {ai.FailedBatches} lượt chưa hoàn tất."
                         : ai.CoverageStatus == "no-readable-patch" ? " Không có patch văn bản có thể gửi AI." : "");
+            if (ai.SkippedLines > 0)
+                run.Summary += " " + GitProgressCoverage.FilteredLinesMessage(ai.SkippedLines);
             if (groupedGitHubWork)
                 run.Summary += $" Đối chiếu {githubRoutes.Count} thao tác API GitHub và trình bày thành {githubWork.Count} mục công việc. " +
                     "Liên kết và xem danh sách repository được trình bày cùng nhau, kèm mã kiểm thử khi có trong diff. " +
@@ -208,6 +237,8 @@ public sealed class GitProgressWorker(IServiceScopeFactory scopes, ILogger<GitPr
                 run.Summary += routeOnlyAi
                     ? $" Các nhóm AI chỉ dẫn khai báo định tuyến nên được chuẩn hóa thành {routeFallback.Count} thao tác API có bằng chứng Git; có đối chiếu handler/frontend nếu tìm thấy dòng thêm tương ứng. Chưa chứng minh chức năng chạy đúng."
                     : $" Các nhóm AI chưa đủ căn cứ; trích riêng {routeFallback.Count} tuyến API thực sự được thêm trong diff và mã liên quan có bằng chứng. Chưa chứng minh chức năng hoàn thành.";
+            else if (featureReport.Status == "grouping-incomplete")
+                run.Summary += " Đã đọc các nhóm sơ bộ, nhưng lượt gom chức năng toàn cục chưa hợp lệ; cần phân tích tiếp để tránh nhóm trùng hoặc gom quá rộng.";
             else if (featureReport.Items.Count > 0)
                 run.Summary += $" Ollama đã tổng hợp {featureReport.Items.Count} chức năng/công việc theo mục tiêu người dùng; mỗi nhóm có các bước triển khai và dòng Git đối chiếu. Không suy ra hoàn thành nếu chưa có kết quả kiểm thử thực tế.";
             else if (features.Count > 0)
@@ -218,6 +249,8 @@ public sealed class GitProgressWorker(IServiceScopeFactory scopes, ILogger<GitPr
                 id, featureReport.Items.Count, featureEvidence.Count, aiVerified, featureReport.Status);
             if (attempt.Status != "available")
                 run.Summary += " Ollama chưa hoàn tất; báo cáo này chỉ giữ dữ kiện Git. Có thể gửi lại yêu cầu để thử AI.";
+            if (run.PartialCoverage)
+                run.Summary += " PHÂN TÍCH CHƯA ĐẦY ĐỦ: đối chiếu Word chỉ dựa trên bằng chứng hợp lệ hiện có. Các phần đã đọc được giữ lại.";
             run.Status = "COMPLETED";
             run.CompletedAt = DateTimeOffset.UtcNow;
             await db.SaveChangesAsync(ct);
