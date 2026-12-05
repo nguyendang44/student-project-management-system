@@ -26,7 +26,7 @@ function comparisonRemoved(item: WordComparisonHistoryItem) {
   void load()
 }
 const auth = useAuthStore()
-const { projectId, project, report, reportId, reports, reportLoading, writeBusy } = useIntegrationContext()
+const { projectId, project, report, reportId, reports, reportLoading, reportsLoading, repositories, repositoryId, repositoriesLoading, writeBusy, reloadReports } = useIntegrationContext()
 const items = ref<WeeklyReport[]>([]), total = ref(0), loading = ref(false)
 const title = ref(''), summary = ref(''), file = shallowRef<File | null>(null)
 const week = currentWeek(), weekStart = ref(week.start), weekEnd = ref(week.end)
@@ -193,13 +193,28 @@ const { listQuery, canSearch, filterList } = useListSearch(true)
       <p class="hint">Mở tab Lịch sử để chọn báo cáo sinh viên đã nộp hoặc xem kết quả đối chiếu đã lưu.</p>
       <button type="button" @click="showTab('history')">Chọn báo cáo trong lịch sử</button>
       <p v-if="reportLoading" role="status">Đang tải báo cáo Git…</p>
-      <p v-if="report" class="hint">Dùng báo cáo Git đang chọn ở tab Phân tích AI: <strong>{{ report.baseSha.slice(0, 8) }} → {{ report.headSha.slice(0, 8) }}</strong>.</p>
+      <div class="comparison-git-source">
+        <label class="weekly-field">Repository GitHub
+          <select aria-label="Repository GitHub dùng đối chiếu Word" v-model="repositoryId" :disabled="repositoriesLoading || comparisonBusy || fileLoading || writeBusy">
+            <option v-if="!repositories.length" value="">Chưa có repository</option>
+            <option v-for="repository in repositories" :key="repository.id" :value="repository.id">{{ repository.repositoryUrl }}</option>
+          </select>
+        </label>
+        <label class="weekly-field">Cặp commit dùng đối chiếu Word
+          <select aria-label="Cặp commit dùng đối chiếu Word" v-model="reportId" :disabled="reportsLoading || reportLoading || comparisonBusy || fileLoading || writeBusy">
+            <option v-if="!reports.length" value="">Chưa có báo cáo Git đã lưu</option>
+            <option v-for="item in reports" :key="item.id" :value="item.id">{{ item.baseSha.slice(0, 8) }} → {{ item.headSha.slice(0, 8) }} · {{ time(item.completedAt || item.createdAt) }}{{ item.partialCoverage ? ' · Phạm vi chưa đầy đủ' : '' }}</option>
+          </select>
+        </label>
+        <button type="button" :disabled="reportsLoading || reportLoading || comparisonBusy || writeBusy" @click="reloadReports">Làm mới cặp commit</button>
+      </div>
+      <p v-if="report" class="hint">Nguồn Git dùng đối chiếu: <strong>{{ report.baseSha.slice(0, 8) }} → {{ report.headSha.slice(0, 8) }}</strong>. Đổi cặp sẽ giữ file Word và xóa kết quả đang xem để đối chiếu lại.</p>
       <p v-else class="hint">Đồ án chưa có báo cáo Git hoàn tất được chọn. Bạn vẫn xem được lịch sử và tải Word.</p>
-      <RouterLink :to="{ path: '/ai-analysis', query: { projectId, tab: 'analysis' } }">Xem hoặc đổi báo cáo Git</RouterLink>
+      <RouterLink :to="{ path: '/ai-analysis', query: { projectId, repositoryId, runId: reportId, tab: 'analysis' } }">Xem chi tiết báo cáo Git</RouterLink>
       <p v-if="fileLoading" role="status">Đang mở file Word của sinh viên…</p>
       <p v-if="selectedSubmission" class="selected-report"><strong>Word đang xem:</strong> {{ selectedSubmission.title }}
         <button type="button" @click="sourceFile = null; selectedSubmission = null">Chọn file khác</button></p>
-      <GitProgressWordComparison ref="wordComparison" :report="report" :source-file="sourceFile" :weekly-report-id="selectedSubmission?.id" @saved="comparisonSaved" @busy-change="comparisonBusy = $event" />
+      <GitProgressWordComparison :key="projectId" ref="wordComparison" :report="report" :source-file="sourceFile" :weekly-report-id="selectedSubmission?.id" @saved="comparisonSaved" @busy-change="comparisonBusy = $event" />
     </section>
     <WordComparisonHistoryView v-show="isHistory" ref="historyView" :project-id="projectId" :refresh-key="historyRefresh" :blocked="comparisonBusy || !!deletingId" @removed="comparisonRemoved" />
     <p class="hint">Nộp Word hoặc đối chiếu báo cáo không tự xác nhận hoàn thành và không tự cộng điểm Milestone.</p>
@@ -207,6 +222,10 @@ const { listQuery, canSearch, filterList } = useListSearch(true)
 </template>
 
 <style scoped>
+.comparison-git-source { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) auto; gap: .8rem; align-items: end; margin: 1rem 0; }
+.comparison-git-source label { display: grid; gap: .45rem; min-width: 0; }
+.comparison-git-source select { width: 100%; min-width: 0; padding: .65rem; border: 1px solid #cbd5e1; border-radius: 8px; }
+@media (max-width: 800px) { .comparison-git-source { grid-template-columns: minmax(0, 1fr); } }
 .weekly-reports { display: grid; gap: 1.25rem; min-width: 0; }
 .weekly-card { border: 1px solid #e1e7f0; border-radius: 12px; padding: 1.25rem; background: #fff; min-width: 0; }
 h3 { margin: 0 0 .6rem; color: #25354d; } h4 { margin: 0 0 .4rem; color: #25354d; }

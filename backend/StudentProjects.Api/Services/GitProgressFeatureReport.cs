@@ -19,6 +19,8 @@ public sealed record ProgressAiFeatureReportResult(IReadOnlyList<ProgressAiFeatu
     int RawItems, int ParsedItems, int RejectedEvidence, string Status)
 {
     public IReadOnlyList<ProgressAiFeature> NeedsReview { get; init; } = [];
+    public ProgressGroupingCheckpoint? Checkpoint { get; init; }
+    public ProgressGroupingProgress? Grouping { get; init; }
 }
 public sealed record ProgressFeatureEvidenceSet(IReadOnlyList<ProgressEvidenceReference> Items,
     int Total, int Omitted);

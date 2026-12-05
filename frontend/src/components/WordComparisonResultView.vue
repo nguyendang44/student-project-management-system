@@ -19,6 +19,7 @@ function originalItems(id: number) {
           <small v-if="row.location">{{ row.section }} · {{ row.location }}</small>
           <p>{{ row.claim }}</p>
           <p v-if="row.coveragePercent != null"><strong>Mức hỗ trợ{{ row.assessmentMode === 'whole-function' ? ' toàn chức năng' : ' chi tiết (kết quả cũ)' }}: {{ row.coveragePercent }}%</strong> · {{ row.reason }}</p>
+          <p v-if="row.evidenceProcessing" class="word-hint">Đã đọc {{ row.evidenceProcessing.read }}/{{ row.evidenceProcessing.eligible }} dòng bằng chứng phù hợp<span v-if="row.evidenceProcessing.selectionRounds"> qua {{ row.evidenceProcessing.selectionRounds }} lượt chọn bằng chứng liên quan</span>; đánh giá toàn chức năng với {{ row.evidenceProcessing.selected }} dòng đã chọn. Không cộng hoặc lấy tỷ lệ cao nhất giữa các lượt.</p>
           <div v-if="row.assessmentMode === 'whole-function'" class="function-explanation">
             <div v-if="row.supportedAspects?.length"><strong>Phần có bằng chứng</strong><ul><li v-for="text in row.supportedAspects" :key="text">{{ text }}</li></ul></div>
             <div v-if="row.missingAspects?.length"><strong>Phần còn thiếu căn cứ</strong><ul><li v-for="text in row.missingAspects" :key="text">{{ text }}</li></ul></div>

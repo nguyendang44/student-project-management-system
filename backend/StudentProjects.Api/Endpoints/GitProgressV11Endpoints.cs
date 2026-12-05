@@ -314,6 +314,8 @@ public static class GitProgressV11Endpoints
         var runs = GitProgressRunHistory.Latest(rows).Take(40).Select(x => new { x.Id, x.BaseSha, x.HeadSha,
             x.ModelName, x.Status, x.TotalCommits, x.TotalFiles, x.CreatedAt, x.CompletedAt,
             partialCoverage = GitProgressCoverage.IsIncomplete(x),
+            diffReadComplete = GitProgressCoverage.SafeDiffReadComplete(GitProgressCoverage.DiagnosticsFor(x)),
+            groupingStatus = GitProgressCoverage.DiagnosticsFor(x)?.FeatureReportStatus,
             filteredLines = GitProgressCoverage.DiagnosticsFor(x)?.SkippedLines ?? 0 });
         return Results.Ok(runs);
     }

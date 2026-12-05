@@ -7,6 +7,8 @@ export interface GitProgressRunListItem {
   modelName: string
   status: 'PENDING' | 'RUNNING' | 'COMPLETED' | 'FAILED'
   partialCoverage?: boolean
+  diffReadComplete?: boolean
+  groupingStatus?: string | null
   filteredLines?: number
   totalCommits: number
   totalFiles: number
@@ -73,7 +75,18 @@ export interface GitProgressRejectionDiagnostics {
   semanticMismatch?: number
   supportingDetail?: number
 }
+export interface GitProgressGroupingProgress {
+  stage: 'recognizing' | 'merging' | 'complete' | 'incomplete'
+  localCompleted: number
+  localTotal: number
+  mergeCompleted: number
+  mergeTotal: number
+  failureReason?: string | null
+  failureDetail?: string | null
+}
 export interface GitProgressAiDiagnostics {
+  grouping?: GitProgressGroupingProgress | null
+  groupingVersion?: string | null
   analysisStatus?: 'available' | 'timeout' | 'connection-error' | 'invalid-response' | null
   contextStatus?: 'sampled' | 'partial' | 'unavailable' | 'empty' | null
   contextExcerpts?: number
@@ -105,7 +118,7 @@ export interface GitProgressAiDiagnostics {
   featureReportRejectedEvidence?: number
   featureEvidenceLines?: number
   featureEvidenceOmitted?: number
-  featureReportStatus?: 'grouping-incomplete' | 'not-requested' | 'empty' | 'invalid-items' | 'filtered' | 'accepted' | 'error'
+  featureReportStatus?: 'running' | 'grouping-incomplete' | 'not-requested' | 'empty' | 'invalid-items' | 'filtered' | 'accepted' | 'error'
 }
 export interface GitProgressRun extends GitProgressRunListItem {
   projectId: string
@@ -162,6 +175,7 @@ export interface WordComparisonResult {
     coveragePercent?: number | null
     details?: WordComparisonDetail[] | null
     assessmentMode?: string | null
+    evidenceProcessing?: { read: number; eligible: number; selected: number; selectionRounds: number; contextCompacted: boolean } | null
     supportedAspects?: string[] | null
     missingAspects?: string[] | null
     section?: string | null

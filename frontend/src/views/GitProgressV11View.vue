@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { incompleteGit, INCOMPLETE_GIT_MESSAGE, COMPLETE_FILTERED_SCOPE_MESSAGE } from '../features/gitProgress/gitProgress.coverage'
+import { incompleteGit, INCOMPLETE_GIT_MESSAGE, COMPLETE_FILTERED_SCOPE_MESSAGE, safeDiffReadComplete } from '../features/gitProgress/gitProgress.coverage'
 import ListSearch from '../components/ListSearch.vue'
 import { useListSearch } from '../composables/useListSearch'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
@@ -55,6 +55,31 @@ const evidence = computed<GitProgressEvidence[]>(() => parseArray<GitProgressEvi
 const aiDiagnostics = computed<GitProgressAiDiagnostics | null>(() => active.value?.aiDiagnostics ?? null)
 const aiIncomplete = computed(() => incompleteGit(active.value))
 const completeFilteredScope = computed(() => active.value?.status === 'COMPLETED' && !aiIncomplete.value && (aiDiagnostics.value?.skippedLines ?? 0) > 0)
+const diffReadComplete = computed(() => safeDiffReadComplete(aiDiagnostics.value))
+const groupingOnlyIncomplete = computed(() => diffReadComplete.value && !aiDiagnostics.value?.gitSourcePartialCoverage &&
+  !(aiDiagnostics.value?.featureEvidenceOmitted ?? 0) && ['error', 'grouping-incomplete'].includes(aiDiagnostics.value?.featureReportStatus ?? ''))
+const groupingFailureMessage = computed(() => {
+  const grouped = aiDiagnostics.value?.grouping
+  if (!grouped?.failureReason) return ''
+  const reasons: Record<string, string> = {
+    'unknown-id': 'AI chọn mã nhóm không tồn tại hoặc chọn chính nhóm đang xét.',
+    'duplicate-id': 'AI chọn lặp mã nhóm.',
+    'missing-id': 'Kết quả ghép cũ bỏ sót một nhóm.',
+    'different-objectives': 'Các nhóm được chọn có thao tác hoặc đối tượng khác nhau.',
+    'changed-objective': 'Tên nhóm ghép làm thay đổi thao tác hoặc đối tượng.',
+    'duplicate-name': 'Kết quả ghép tạo tên nhóm bị trùng.',
+    'invalid-label': 'Tên hoặc mô tả nhóm không đạt yêu cầu.',
+    'unsafe-label': 'Tên hoặc mô tả có nội dung không được phép dùng làm kết luận.',
+    'unsupported-label': 'Tên hoặc mô tả chưa được bằng chứng hỗ trợ.',
+    'verification-rejected': 'Nhóm ghép chưa đạt kiểm tra bằng chứng.',
+    'invalid-selection-shape': 'AI chưa trả đúng danh sách nhóm cùng mục tiêu.',
+    'invalid-id-type': 'Mã nhóm AI chọn không đúng định dạng.',
+  }
+  return (grouped.failureDetail && reasons[grouped.failureDetail]) ||
+    (grouped.failureReason === 'invalid-assignment' ? 'Cách ghép chưa đạt kiểm tra; các nhóm trước đó vẫn được giữ.' :
+      grouped.failureReason === 'invalid-response' ? 'Phản hồi AI sai cấu trúc hoặc chưa hoàn tất.' : 'Lượt gọi AI chưa hoàn tất; kiểm tra Ollama rồi tiếp tục.')
+})
+const groupingPendingMessage = 'Đã đọc hết các đoạn diff được phép gửi. Bước gom chức năng chưa hoàn tất; tiếp tục để xử lý các cụm còn lỗi và giữ lại các cụm đã đạt.'
 const aiUnavailable = computed(() => aiIncomplete.value || (!!aiDiagnostics.value?.analysisStatus && aiDiagnostics.value.analysisStatus !== 'available') ||
   aiDiagnostics.value?.featureReportStatus === 'error')
 const rejectionLabels: { key: keyof GitProgressAiDiagnostics['rejections']; label: string }[] = [
@@ -83,6 +108,7 @@ const aiDiagnosticSummary = computed(() => {
   if (d.analysisStatus === 'timeout') return 'Ollama quá thời gian chờ. Dữ kiện Git vẫn được giữ; bật Ollama rồi phân tích lại cùng cặp commit.'
   if (d.analysisStatus === 'connection-error') return 'Không kết nối được Ollama. Dữ kiện Git vẫn được giữ; kiểm tra Ollama rồi phân tích lại.'
   if (d.analysisStatus === 'invalid-response') return 'Ollama trả phản hồi lỗi hoặc sai cấu trúc. Dữ kiện Git vẫn được giữ; có thể phân tích lại.'
+  if (groupingOnlyIncomplete.value) return groupingPendingMessage
   if (aiIncomplete.value) return INCOMPLETE_GIT_MESSAGE
   if (d.sentFiles === 0) return 'Không có đoạn diff phù hợp được gửi cho Ollama.'
   if (evidence.value.some(x => x.source === 'diff-work-report'))
@@ -390,7 +416,7 @@ const { listQuery, canSearch, filterList, matches: listMatches } = useListSearch
         <ListSearch v-if="canSearch" v-model="listQuery" :items="[...runs, ...files, ...workItems.map(row => row.item), ...reviewItems]" label="Tìm kiếm lịch sử và nội dung Git" /><div v-for="run in filterList(runs)" :key="run.id" class="history-row">
           <button class="history-item" :class="{ active: active?.id === run.id }" @click="show(run.id)">
             <b>{{ run.baseSha.slice(0, 9) }} → {{ run.headSha.slice(0, 9) }}</b>
-            <small>{{ run.status === 'COMPLETED' && run.partialCoverage ? 'Phân tích chưa đầy đủ' : run.status === 'COMPLETED' && (run.filteredLines ?? 0) > 0 ? COMPLETE_FILTERED_SCOPE_MESSAGE : run.status }} · {{ fmt(run.createdAt) }}</small>
+            <small>{{ run.status === 'COMPLETED' && run.partialCoverage ? run.diffReadComplete && ['error', 'grouping-incomplete'].includes(run.groupingStatus ?? '') ? 'Đã đọc Git · Chưa gom xong chức năng' : 'Phân tích chưa đầy đủ' : run.status === 'COMPLETED' && (run.filteredLines ?? 0) > 0 ? COMPLETE_FILTERED_SCOPE_MESSAGE : run.status }} · {{ fmt(run.createdAt) }}</small>
           </button>
           <button v-if="['FAILED', 'COMPLETED'].includes(run.status) && canRun" class="remove-failed" :disabled="!!deletingId || busy || loading" @click="removeFailed(run)">
             {{ deletingId === run.id ? 'Đang xóa…' : 'Xóa kết quả' }}
@@ -400,17 +426,24 @@ const { listQuery, canSearch, filterList, matches: listMatches } = useListSearch
       <section class="panel results">
         <template v-if="active">
           <h3>Báo cáo · {{ active.baseSha.slice(0, 8) }} → {{ active.headSha.slice(0, 8) }}</h3>
-          <p>Trạng thái: <strong>{{ active.status === 'COMPLETED' && aiIncomplete ? 'Phân tích chưa đầy đủ' : completeFilteredScope ? COMPLETE_FILTERED_SCOPE_MESSAGE : active.status }}</strong> · {{ fmt(active.completedAt) }}</p>
+          <p>Trạng thái: <strong>{{ active.status === 'COMPLETED' && aiIncomplete ? groupingOnlyIncomplete ? 'Đã đọc Git · Chưa gom xong chức năng' : 'Phân tích chưa đầy đủ' : completeFilteredScope ? COMPLETE_FILTERED_SCOPE_MESSAGE : active.status }}</strong> · {{ fmt(active.completedAt) }}</p>
           <p v-if="['PENDING', 'RUNNING'].includes(active.status)">Backend đang xử lý. Kết quả sẽ tự cập nhật.</p>
           <p v-if="active.status === 'RUNNING' && aiDiagnostics?.plannedBatches" role="status">Đã đọc {{ aiDiagnostics.completedBatches }}/{{ aiDiagnostics.plannedBatches }} đoạn diff. Tiến trình được lưu sau mỗi đoạn.</p>
+          <div v-if="aiDiagnostics && ['RUNNING', 'COMPLETED'].includes(active.status)" class="gp-analysis-stages" role="status">
+            <p><b>Đọc Git:</b> {{ diffReadComplete ? 'Đã hoàn tất phần diff được phép đọc' : 'Đang xử lý hoặc còn thiếu dữ liệu' }} · {{ aiDiagnostics.completedBatches ?? 0 }}/{{ aiDiagnostics.plannedBatches ?? 0 }} lượt.</p>
+            <p><b>Gom chức năng:</b> {{ aiDiagnostics.grouping?.stage === 'complete' || aiDiagnostics.featureReportStatus === 'accepted' ? 'Đã hoàn tất' : groupingOnlyIncomplete || aiDiagnostics.grouping?.stage === 'incomplete' ? 'Chưa hoàn tất' : active.status === 'RUNNING' && aiDiagnostics.grouping ? 'Đang xử lý' : 'Chưa có kết quả hoàn tất' }}.</p>
+            <p v-if="aiDiagnostics.grouping" class="hint">Cụm đã đạt: {{ aiDiagnostics.grouping.localCompleted }}/{{ aiDiagnostics.grouping.localTotal }} · Ghép nhóm sơ bộ: {{ aiDiagnostics.grouping.mergeCompleted }}/{{ aiDiagnostics.grouping.mergeTotal }}. Tiến trình được lưu sau mỗi cụm đạt kiểm tra.</p>
+            <p v-if="groupingFailureMessage" class="hint">Lý do chưa gom xong: {{ groupingFailureMessage }}</p>
+            <p v-if="aiDiagnostics.groupingVersion" class="hint">Phiên bản gom chức năng: {{ aiDiagnostics.groupingVersion }}</p>
+          </div>
           <p v-if="active.status === 'FAILED'" class="alert err">{{ active.errorMessage }}</p>
           <template v-if="active.status === 'COMPLETED'">
             <button class="secondary" @click="downloadReport">Tải kết quả JSON</button>
             <p v-if="aiUnavailable" class="alert" role="status">
-              {{ aiDiagnosticSummary }} Báo cáo Git hoàn tất, phần AI chưa hoàn tất.
+              {{ aiDiagnosticSummary }} <span v-if="!groupingOnlyIncomplete">Báo cáo Git hoàn tất, phần AI chưa hoàn tất.</span>
             </p>
             <button v-if="aiUnavailable && canRun" class="secondary" :disabled="busy || loading" @click="retryAi">
-              Phân tích tiếp các đoạn còn lại
+              {{ groupingOnlyIncomplete ? 'Tiếp tục gom chức năng' : 'Phân tích tiếp các đoạn còn lại' }}
             </button>
             <div class="metrics">
               <div><b>{{ active.totalCommits }}</b><small>Commit mới</small></div>
@@ -418,13 +451,14 @@ const { listQuery, canSearch, filterList, matches: listMatches } = useListSearch
               <div><b>+{{ active.additions }}</b><small>Dòng thêm</small></div>
               <div><b>-{{ active.deletions }}</b><small>Dòng xóa</small></div>
             </div>
-            <p v-if="aiIncomplete" class="alert err" role="alert">{{ INCOMPLETE_GIT_MESSAGE }}</p>
-            <p v-if="completeFilteredScope" class="hint" role="status">{{ COMPLETE_FILTERED_SCOPE_MESSAGE }}. Đã lọc {{ aiDiagnostics?.skippedLines }} dòng vì an toàn hoặc độ dài; các dòng này không được gửi AI hoặc dùng làm bằng chứng.</p>
+            <p v-if="aiIncomplete && !groupingOnlyIncomplete" class="alert err" role="alert">{{ INCOMPLETE_GIT_MESSAGE }}</p>
+            <p v-if="completeFilteredScope" class="hint" role="status">{{ COMPLETE_FILTERED_SCOPE_MESSAGE, safeDiffReadComplete }}. Đã lọc {{ aiDiagnostics?.skippedLines }} dòng vì an toàn hoặc độ dài; các dòng này không được gửi AI hoặc dùng làm bằng chứng.</p>
             <p>{{ active.summary }}</p>
             <p class="hint">AI {{ active.modelName.split('|run:')[0] }}
-              <span v-if="!aiUnavailable">· đã gửi đoạn diff của {{ active.sentFiles }} file.</span>
+              <span v-if="!aiUnavailable || diffReadComplete">· đã gửi đoạn diff của {{ active.sentFiles }} file.</span>
               <span v-else>· chưa hoàn tất lượt phân tích.</span>
-              <span v-if="active.partialCoverage">Phạm vi phân tích chưa đầy đủ; xem chi tiết bên dưới.</span>
+              <span v-if="groupingOnlyIncomplete"> Đọc diff đã xong; còn bước gom chức năng.</span>
+              <span v-else-if="active.partialCoverage">Phạm vi phân tích chưa đầy đủ; xem chi tiết bên dưới.</span>
             </p>
             <p v-if="compareLink()"><a :href="compareLink()" target="_blank" rel="noopener noreferrer">Xem đối chiếu gốc trên GitHub</a></p>
             <p v-if="aiDiagnostics?.contextStatus" class="hint">
@@ -490,6 +524,9 @@ const { listQuery, canSearch, filterList, matches: listMatches } = useListSearch
               </template>
               <p class="hint">Chỉ lưu số lượng và nhóm lý do; không lưu câu trả lời thô của Ollama trong chẩn đoán.</p>
             </details>
+            <p v-if="groupingOnlyIncomplete && !hasDiffWorkReport && !hasDiffFeatureFallback" class="alert">Đây là các ý sơ bộ đang chờ gom, chưa phải danh sách chức năng cuối. Điều kiện kiểm tra, giao dịch và chỉ mục sẽ nằm trong luồng chức năng hoặc nhóm bổ sung.</p>
+            <details class="gp-work-report" :open="!groupingOnlyIncomplete || hasDiffWorkReport || hasDiffFeatureFallback">
+            <summary>{{ groupingOnlyIncomplete && !hasDiffWorkReport && !hasDiffFeatureFallback ? `Xem các nhóm sơ bộ đang chờ gom (${groupedFeatureCount || workItems.length} ý)` : 'Chức năng và bằng chứng Git' }}</summary>
             <h4>{{ hasDiffWorkReport ? 'Các công việc có bằng chứng từ Git diff' : hasDiffFeatureFallback ? 'Các thao tác API có bằng chứng Git (đối chiếu)' : hasAiFeatureReport ? 'AI tổng hợp các chức năng sinh viên đã thực hiện' : 'Các công việc có bằng chứng từ thay đổi mã nguồn' }} ({{ groupedFeatureCount || workItems.length }})</h4>
             <p class="hint" v-if="hasDiffWorkReport">Các thao tác GitHub liên quan và mã kiểm thử tương ứng được trình bày cùng nhau; mức xác minh của mỗi nhóm phản ánh những dòng mã đã đối chiếu.</p>
             <p class="hint" v-else-if="hasDiffFeatureFallback">
@@ -570,6 +607,7 @@ const { listQuery, canSearch, filterList, matches: listMatches } = useListSearch
                 </details>
               </article>
             </section>
+            </details>
             <details v-if="supplemental.length" class="gp-supplemental">
               <summary>Chi tiết kỹ thuật đã đối chiếu diff ({{ supplemental.length }}, không tính thành {{ supplemental.length }} chức năng)</summary>
               <p class="hint">Phân nhóm theo đường dẫn nguồn, không suy ra mức hoàn thành. Chỉ xác nhận dòng được thêm; kiểm thử có mã không đồng nghĩa đã chạy đạt.</p>
@@ -603,6 +641,8 @@ const { listQuery, canSearch, filterList, matches: listMatches } = useListSearch
 </template>
 
 <style scoped>
+.gp-analysis-stages { margin: 1rem 0; padding: .8rem 1rem; border: 1px solid #dbe3ef; border-radius: 12px; background: #f5f8ff; }
+.gp-analysis-stages p { margin: .35rem 0; }
 .git-progress-v11 { max-width: 1200px; margin: 0 auto; display: grid; gap: 1rem; }
 .git-progress-v11 h2 { margin: .3rem 0; }
 .git-progress-v11 header small,.hint { color: var(--text-muted,#64748b); font-size: .9rem; }

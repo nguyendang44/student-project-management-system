@@ -3,6 +3,7 @@ using System.Text.Json;
 namespace StudentProjects.Api.Services;
 public sealed partial class AiGitProgressClient
 {
+    private static readonly JsonSerializerOptions WholeWordJson = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private async Task<WordComparisonRow> CompareWholeWordFunctionAsync(WordFunctionInput function,
         IReadOnlyList<WordEvidence> evidence, CancellationToken ct)
     {
@@ -12,28 +13,53 @@ public sealed partial class AiGitProgressClient
         if (eligible.Count == 0) return new(function.Id, function.Title, "missing", [],
             function.Kind=="support"?"Nhóm bổ sung/thay đổi nhỏ":"Chức năng sinh viên khai trong Word", $"{function.Claims.Count} đoạn mô tả gốc", "Báo cáo Git chưa có loại bằng chứng phù hợp cho nhóm này.", 0,
             SupportedAspects: [], MissingAspects: ["Chưa tìm thấy bằng chứng phù hợp."], AssessmentMode: "whole-function");
-        var parts = new List<IReadOnlyList<WordEvidence>>(); var chunk = new List<WordEvidence>(); var size = 0;
-        var sent = new HashSet<(string,string?,string?)>();
+        var source = JsonSerializer.Serialize(WholeWordFunctionData(function), WholeWordJson);
+        var budget = Math.Min(14_000, (40_000 - source.Length - 6_500) / 2);
+        if (budget < 1_024) throw new InvalidDataException("Mô tả một chức năng Word quá dài cho một lượt đánh giá toàn chức năng. Hãy rút gọn mô tả; chưa tính tỷ lệ mới.");
+        var parts = new List<IReadOnlyList<WordEvidence>>(); var chunk = new List<WordEvidence>(); var size = 2;
+        var sent = new HashSet<(string,string?,string?)>(); var compacted = false;
         foreach (var row in eligible) {
             var first = sent.Add((row.Title,row.FeatureDescription,row.ImplementationSteps));
             var line = row with { FeatureDescription = first ? row.FeatureDescription : null, ImplementationSteps = first ? row.ImplementationSteps : null };
-            var cost = JsonSerializer.Serialize(line, WordComparisonProofs.Json).Length;
-            if (cost > 20000) throw new InvalidDataException("Một nhóm bằng chứng quá dài để đối chiếu toàn chức năng. Hãy chọn khoảng Git nhỏ hơn.");
-            if (chunk.Count > 0 && size + cost > 20000) { parts.Add(chunk.ToArray());chunk.Clear();size=0; }
+            var cost = JsonSerializer.Serialize(line, WholeWordJson).Length + 1;
+            if (cost > budget) {
+                // AI-generated explanations are optional context, never source proof.
+                // Keep the exact code, path, title, source run and commit pair intact.
+                line = CompactWordEvidence(line); compacted = true;
+                cost = JsonSerializer.Serialize(line, WholeWordJson).Length + 1;
+            }
+            if (cost > budget) throw new InvalidDataException("Một dòng bằng chứng không vừa giới hạn xử lý an toàn. Chưa tính tỷ lệ mới.");
+            if (chunk.Count > 0 && size + cost > budget) { parts.Add(chunk.ToArray());chunk.Clear();size=2; }
             chunk.Add(line);size+=cost;
         }
         if (chunk.Count > 0) parts.Add(chunk.ToArray());
-        if (parts.Count == 1) return await CompareWholeWordBatchResilientAsync(function,parts[0],ct);
-        var candidates = new List<WordEvidence>();
-        foreach (var part in parts) candidates.AddRange((await CompareWholeWordBatchResilientAsync(function,part,ct)).Evidence);
-        var combined = candidates.DistinctBy(e=>e.Id).Select(e=>e with { FeatureDescription=null,ImplementationSteps=null }).ToArray();
-        if (combined.Length == 0) return new(function.Id,function.Title,"missing",[],function.Kind=="support"?"Nhóm bổ sung/thay đổi nhỏ":"Chức năng sinh viên khai trong Word",$"{function.Claims.Count} đoạn mô tả gốc",
-            "AI chưa tìm thấy bằng chứng hỗ trợ nhóm công việc này trong báo cáo Git.",0,SupportedAspects:[],MissingAspects:["Chưa tìm thấy bằng chứng phù hợp."],AssessmentMode:"whole-function");
-        if (JsonSerializer.Serialize(combined, WordComparisonProofs.Json).Length > 30000)
-            throw new InvalidDataException("Bằng chứng tổng hợp quá dài cho một chức năng. Chưa tính tỷ lệ mới; hãy chọn khoảng Git nhỏ hơn.");
-        // Reassess the whole function against the union; never take the highest partial-batch percentage.
-        return await CompareWholeWordBatchResilientAsync(function,combined,ct);
+        if (parts.Count == 1) {
+            var direct = await CompareWholeWordBatchResilientAsync(function,parts[0],ct);
+            return direct with { EvidenceProcessing = new(eligible.Count, eligible.Count, parts[0].Count, 0, compacted) };
+        }
+        // Read every eligible part with the entire function as context. Selection
+        // carries a bounded shortlist; it produces no per-part percentage.
+        var raw = eligible.Select(CompactWordEvidence).ToArray();
+        var maxRow = raw.Max(row => JsonSerializer.Serialize(row, WholeWordJson).Length + 1);
+        var cap = Math.Min(24, Math.Max(1, (budget - 2) / maxRow));
+        IReadOnlyList<WordEvidence> selected = []; var read = 0; var rounds = 0;
+        foreach (var part in parts) {
+            ct.ThrowIfCancellationRequested();
+            var pool = selected.Concat(part).DistinctBy(e=>e.Id).ToArray();
+            selected = (await SelectWholeWordEvidenceAsync(function, pool, cap, ct)).Select(CompactWordEvidence).ToArray();
+            read += part.Count; rounds++;
+        }
+        var processing = new WordEvidenceProcessing(read, eligible.Count, selected.Count, rounds,
+            compacted || eligible.Any(e => e.FeatureDescription is not null || e.ImplementationSteps is not null));
+        if (selected.Count == 0) return new WordComparisonRow(function.Id,function.Title,"missing",[],function.Kind=="support"?"Nhóm bổ sung/thay đổi nhỏ":"Chức năng sinh viên khai trong Word",$"{function.Claims.Count} đoạn mô tả gốc",
+            "Đã đọc các phần bằng chứng phù hợp nhưng chưa tìm thấy dòng hỗ trợ chức năng sinh viên khai.",0,SupportedAspects:[],MissingAspects:["Chưa tìm thấy bằng chứng phù hợp."],AssessmentMode:"whole-function") { EvidenceProcessing = processing };
+        // Exactly one final whole-function estimate. Never max/average/sum local scores.
+        var result = await CompareWholeWordBatchResilientAsync(function,selected,ct);
+        return result with { EvidenceProcessing = processing };
     }
+    private static WordEvidence CompactWordEvidence(WordEvidence line) => line with { FeatureDescription=null, ImplementationSteps=null };
+    private static object WholeWordFunctionData(WordFunctionInput function) => new { id=function.Id, title=function.Title, kind=function.Kind,
+        sourceParagraphs=function.Claims.Select(c=>new{c.Id,c.Text,c.Section,c.Location}) };
     private async Task<WordComparisonRow> CompareWholeWordBatchResilientAsync(WordFunctionInput function,
         IReadOnlyList<WordEvidence> evidence,CancellationToken ct)
     {
@@ -72,10 +98,9 @@ public sealed partial class AiGitProgressClient
             Dưới 100% phải có missingAspects. Nêu ngắn gọn theo mục tiêu/hành vi chính, không liệt kê chấm từng câu hay tạo mục nhỏ có điểm.
             Git diff không chứng minh test đã pass hay ứng dụng đã chạy đúng. Chỉ đánh giá mức hỗ trợ của mã trong khoảng Git đã chọn.
             Trả JSON đúng schema; id phải bằng id của wordFunction. Backend áp dụng ngưỡng trên 80%, không tự làm tròn lên 81 để đạt.
-            """ + "\n" + JsonSerializer.Serialize(new { wordFunction=new { id=function.Id,title=function.Title,
-                sourceParagraphs=function.Claims.Select(c=>new{c.Id,c.Text,c.Section,c.Location}) },gitReportEvidence=evidence },
+            """ + "\n" + JsonSerializer.Serialize(new { wordFunction=WholeWordFunctionData(function),gitReportEvidence=evidence },
                 new JsonSerializerOptions { Encoder=System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
-        if(prompt.Length>40000)throw new InvalidDataException("Nội dung và bằng chứng của chức năng quá dài cho một lượt đối chiếu. Hãy rút gọn mô tả hoặc chọn khoảng Git nhỏ hơn; chưa tính tỷ lệ mới.");
+        if(prompt.Length>40000)throw new InvalidDataException("Nội dung và bằng chứng của chức năng quá dài cho một lượt đối chiếu. Hãy rút gọn mô tả chức năng; chưa tính tỷ lệ mới.");
         var payload=JsonSerializer.Serialize(new {model=Model,prompt,format=schema,stream=false,options=new{temperature=0,num_predict=2200,num_ctx=prompt.Length>16000?32768:16384}});
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(ct);
         if(http.Timeout!=Timeout.InfiniteTimeSpan)timeout.CancelAfter(http.Timeout);

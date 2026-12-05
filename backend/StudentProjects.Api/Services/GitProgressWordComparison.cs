@@ -13,11 +13,15 @@ public sealed record WordEvidence(int Id, string Title, string File, string Evid
     string? FeatureDescription = null, string? ImplementationSteps = null);
 public sealed record WordComparisonDetail(int Id, int SourceId, string SourceText, string Claim, string Status,
     IReadOnlyList<WordEvidence> Evidence, string Reason, string? Section = null, string? Location = null);
+public sealed record WordEvidenceProcessing(int Read, int Eligible, int Selected, int SelectionRounds, bool ContextCompacted);
 public sealed record WordComparisonRow(int Id, string Claim, string Status, IReadOnlyList<WordEvidence> Evidence,
     string? Section = null, string? Location = null, string? Reason = null, decimal? CoveragePercent = null,
     IReadOnlyList<WordComparisonDetail>? Details = null,
     IReadOnlyList<string>? SupportedAspects = null, IReadOnlyList<string>? MissingAspects = null,
-    string? AssessmentMode = null);
+    string? AssessmentMode = null)
+{
+    public WordEvidenceProcessing? EvidenceProcessing { get; init; }
+}
 public sealed record WordComparisonResult(decimal Score, int Full, int Partial, int Missing,
     IReadOnlyList<WordComparisonRow> Items, string? GitCoverageWarning = null);
 

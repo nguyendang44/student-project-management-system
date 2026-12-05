@@ -13,3 +13,10 @@ export function incompleteGit(report: { partialCoverage?: boolean; aiDiagnostics
     (d.truncatedBatches || 0) > 0 || (d.failedBatches || 0) > 0 || (d.featureEvidenceOmitted || 0) > 0 ||
     (d.plannedBatches || 0) > (d.completedBatches || 0) || (d.eligibleFiles || 0) > (d.fullyAnalyzedFiles || 0))
 }
+
+export function safeDiffReadComplete(d: GitProgressAiDiagnostics | null | undefined): boolean {
+  return !!d && d.coverageStatus === 'complete' && d.analysisStatus === 'available' &&
+    (d.plannedBatches ?? 0) > 0 && d.completedBatches === d.plannedBatches &&
+    (d.missingPatchFiles ?? 0) === 0 && (d.failedBatches ?? 0) === 0 && (d.truncatedBatches ?? 0) === 0 &&
+    d.fullyAnalyzedFiles === d.eligibleFiles
+}

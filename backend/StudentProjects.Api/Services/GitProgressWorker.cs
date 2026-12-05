@@ -59,6 +59,7 @@ public sealed class GitProgressWorker(IServiceScopeFactory scopes, ILogger<GitPr
             var codeContext = await RepositoryContextBuilder.ReadAsync(
                 services.GetRequiredService<GitHubSnapshotClient>(), owner, repo, diff, ct);
             var checkpoint = GitProgressAnalysisCheckpoint.Read(run.EvidenceJson);
+            var groupingCheckpoint = GitProgressGroupingCheckpoint.Read(run.EvidenceJson);
             var pendingPlan = GitProgressDiffBatcher.Build(diff.Files);
             var attempt = await GitProgressAiAvailability.RunAsync(
                 token => services.GetRequiredService<AiGitProgressClient>().AnalyzeAsync(diff, token, codeContext, checkpoint,
@@ -78,7 +79,7 @@ public sealed class GitProgressWorker(IServiceScopeFactory scopes, ILogger<GitPr
                             PlannedBatches: pendingPlan.Batches.Count, CompletedBatches: progress.Completed.Count,
                             SkippedLines: pendingPlan.OmittedLines, CoverageStatus: "running",
                             GitSourcePartialCoverage: diff.PartialCoverage);
-                        run.EvidenceJson = GitProgressDiagnostics.Write([], live, progress);
+                        run.EvidenceJson = GitProgressDiagnostics.Write([], live, progress, groupingCheckpoint);
                         run.Summary = $"Đang đọc diff: {progress.Completed.Count}/{pendingPlan.Batches.Count} đoạn. Tiến trình đã được lưu để tiếp tục sau gián đoạn.";
                         await db.SaveChangesAsync(token);
                     }), ct);
@@ -137,7 +138,25 @@ public sealed class GitProgressWorker(IServiceScopeFactory scopes, ILogger<GitPr
                 try
                 {
                     featureReport = await services.GetRequiredService<AiGitProgressClient>()
-                        .AnalyzeFeatureReportAsync(featureEvidence, null, ct);
+                        .AnalyzeFeatureReportAsync(featureEvidence, null, ct, groupingCheckpoint, async saved =>
+                        {
+                            groupingCheckpoint = saved;
+                            var live = new ProgressReportDiagnostics(ai.SentFiles, ai.RawItemCount, ai.CandidateCount,
+                                ai.Items.Count, 0, ai.Diagnostics ?? new(0, 0, 0, 0, 0, 0, 0),
+                                0, 0, 0, 0, "not-requested", AnalysisStatus: attempt.Status,
+                                EligibleFiles: ai.EligibleFiles, FullyAnalyzedFiles: ai.FullyAnalyzedFiles,
+                                MissingPatchFiles: ai.MissingPatchFiles, PlannedBatches: ai.PlannedBatches,
+                                CompletedBatches: ai.CompletedBatches, FailedBatches: ai.FailedBatches,
+                                SkippedLines: ai.SkippedLines, TruncatedBatches: ai.TruncatedBatches,
+                                CoverageStatus: ai.CoverageStatus, FeatureReportStatus: "running",
+                                GitSourcePartialCoverage: diff.PartialCoverage, Grouping: saved.Progress,
+                                GroupingVersion: GitProgressGroupingCheckpoint.Version);
+                            run.EvidenceJson = GitProgressDiagnostics.Write([], live, ai.Checkpoint ?? checkpoint, saved);
+                            run.Summary = $"Đã đọc {ai.CompletedBatches}/{ai.PlannedBatches} đoạn diff. " +
+                                $"Đang gom chức năng: {saved.Progress.LocalCompleted}/{saved.Progress.LocalTotal} cụm đã đạt; " +
+                                $"ghép {saved.Progress.MergeCompleted}/{saved.Progress.MergeTotal} nhóm sơ bộ. Tiến trình đã được lưu.";
+                            await db.SaveChangesAsync(ct);
+                        }, diff.Files);
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
                 catch (Exception ex)
@@ -147,7 +166,10 @@ public sealed class GitProgressWorker(IServiceScopeFactory scopes, ILogger<GitPr
                         id, ex.GetType().Name);
                 }
             }
-            var supportingWork = GitProgressFeatureReport.BuildSupportingWork(ai.FeatureEvidence ?? []);
+            var supportingWork = GitProgressFeatureReport.MergeSupportGroups(featureReport.Items
+                .Where(f => f.Name == "Các bổ sung và thay đổi nhỏ")
+                .Concat(GitProgressFeatureReport.BuildSupportingWork(ai.FeatureEvidence ?? [])).ToArray());
+            featureReport = featureReport with { Items = featureReport.Items.Where(f => f.Name != "Các bổ sung và thay đổi nhỏ").ToArray() };
             var aiVerified = ai.RuleBasedFallback ? 0 : ai.Items.Count;
             // Always ground GitHub V10 operations in exact GET/POST/DELETE route
             // mappings. The earlier route-only check missed model groups that
@@ -209,10 +231,12 @@ public sealed class GitProgressWorker(IServiceScopeFactory scopes, ILogger<GitPr
                 ai.SkippedLines, ai.TruncatedBatches, ai.CoverageStatus,
                 featureReport.RawItems, featureReport.ParsedItems, featureReport.Items.Count,
                 featureReport.RejectedEvidence, featureReport.Status, featureEvidence.Count,
-                featureEvidenceSet.Omitted, GitSourcePartialCoverage: diff.PartialCoverage);
+                featureEvidenceSet.Omitted, GitSourcePartialCoverage: diff.PartialCoverage,
+                Grouping: featureReport.Grouping, GroupingVersion: GitProgressGroupingCheckpoint.Version);
             run.PartialCoverage = GitProgressCoverage.IsIncomplete(reportDiagnostics, run.PartialCoverage);
             run.EvidenceJson = GitProgressDiagnostics.Write(observations, reportDiagnostics,
-                run.PartialCoverage ? ai.Checkpoint ?? checkpoint : null);
+                run.PartialCoverage ? ai.Checkpoint ?? checkpoint : null,
+                run.PartialCoverage ? featureReport.Checkpoint ?? groupingCheckpoint : null);
             run.Summary = GitProgressEvidencePolicy.ComposeSummary(diff, ai.SentFiles, aiVerified,
                 attempt.Status == "available" && ai.CompletedBatches > 0);
             if (attempt.Status == "available")
@@ -249,6 +273,10 @@ public sealed class GitProgressWorker(IServiceScopeFactory scopes, ILogger<GitPr
                 id, featureReport.Items.Count, featureEvidence.Count, aiVerified, featureReport.Status);
             if (attempt.Status != "available")
                 run.Summary += " Ollama chưa hoàn tất; báo cáo này chỉ giữ dữ kiện Git. Có thể gửi lại yêu cầu để thử AI.";
+            if (featureReport.Grouping is { } grouped)
+                run.Summary += $" Gom chức năng theo cụm: {grouped.LocalCompleted}/{grouped.LocalTotal} cụm đã đạt; " +
+                    $"ghép {grouped.MergeCompleted}/{grouped.MergeTotal} nhóm sơ bộ. " +
+                    (grouped.Stage == "complete" ? "Đã hoàn tất bước gom chức năng." : "Chưa hoàn tất bước gom chức năng; các cụm đã đạt được giữ lại để tiếp tục.");
             if (run.PartialCoverage)
                 run.Summary += " PHÂN TÍCH CHƯA ĐẦY ĐỦ: đối chiếu Word chỉ dựa trên bằng chứng hợp lệ hiện có. Các phần đã đọc được giữ lại.";
             run.Status = "COMPLETED";

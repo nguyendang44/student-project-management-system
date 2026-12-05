@@ -40,14 +40,19 @@ public static class GitProgressCoverage
     public static bool IsIncomplete(StudentProjects.Domain.Entities.GitProgressRun run) =>
         IsIncomplete(DiagnosticsFor(run), run.PartialCoverage);
 
+    public static bool SafeDiffReadComplete(ProgressReportDiagnostics? d) => d is not null &&
+        d.CoverageStatus == "complete" && d.AnalysisStatus == "available" && d.PlannedBatches > 0 &&
+        d.CompletedBatches == d.PlannedBatches && d.FullyAnalyzedFiles == d.EligibleFiles &&
+        d.MissingPatchFiles == 0 && d.FailedBatches == 0 && d.TruncatedBatches == 0;
+
     public static string SummaryFor(StudentProjects.Domain.Entities.GitProgressRun run)
     {
         var summary = run.Summary.Replace("chưa dùng báo cáo này để tính tỷ lệ Word.",
             "Đối chiếu Word chỉ dựa trên bằng chứng hợp lệ hiện có.", StringComparison.Ordinal);
         var d = DiagnosticsFor(run);
-        if (d is null || d.SkippedLines <= 0 || IsIncomplete(d, run.PartialCoverage)) return summary;
+        if (d is null || d.SkippedLines <= 0 || !SafeDiffReadComplete(d)) return summary;
         summary = summary.Replace($" Chưa đầy đủ: 0 file thiếu patch, {d.SkippedLines} dòng bị ẩn do an toàn/độ dài, 0 đoạn vượt giới hạn, 0 lượt chưa hoàn tất.", "", StringComparison.Ordinal);
-        foreach (var message in new[] {
+        if (!IsIncomplete(d, run.PartialCoverage)) foreach (var message in new[] {
             " PHÂN TÍCH CHƯA ĐẦY ĐỦ: đối chiếu Word chỉ dựa trên bằng chứng hợp lệ hiện có. Các phần đã đọc được giữ lại.",
             " PHÂN TÍCH CHƯA ĐẦY ĐỦ: Đối chiếu Word chỉ dựa trên bằng chứng hợp lệ hiện có. Các phần đã đọc được giữ lại." })
             summary = summary.Replace(message, "", StringComparison.Ordinal);

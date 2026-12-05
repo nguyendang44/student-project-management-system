@@ -85,7 +85,11 @@ function forgetSaved(id: string) {
   saveError.value = ''; error.value = ''; completed.value = 0; total.value = 0; phase.value = 'idle'
 }
 defineExpose({ forgetSaved })
-watch([() => selected.value?.id, () => props.sourceFile], () => { clear(); file.value = props.sourceFile ?? null }, { flush: 'sync', immediate: true })
+watch(() => props.sourceFile, () => { clear(); file.value = props.sourceFile ?? null }, { flush: 'sync', immediate: true })
+watch(() => selected.value?.id, () => {
+  const retained = file.value
+  clear(); file.value = props.sourceFile ?? retained
+}, { flush: 'sync' })
 onUnmounted(() => { generation++; cancel(); emit('busy-change', false) })
 </script>
 
@@ -95,12 +99,13 @@ onUnmounted(() => { generation++; cancel(); emit('busy-change', false) })
     <p v-if="selected && incompleteGit(report)" role="status" class="word-scope-warning">{{ WORD_GIT_SCOPE_WARNING }}</p>
     <p v-if="!report">Chọn báo cáo Git ở phần chức năng để đối chiếu.</p>
     <p v-else-if="!selected">Báo cáo Git đang chờ hoặc đang chạy. Hãy đợi lượt xử lý kết thúc để đối chiếu.</p>
-    <p v-else class="word-hint">Dùng báo cáo đang hiển thị · {{ selected.baseSha.slice(0, 8) }} → {{ selected.headSha.slice(0, 8) }}</p>
+    <p v-else class="word-hint">Cặp commit đang dùng · {{ selected.baseSha.slice(0, 8) }} → {{ selected.headSha.slice(0, 8) }}</p>
     <form v-if="selected" :key="selected.id" class="word-form" @submit.prevent="compareWholeWord">
       <label v-if="!sourceFile" class="word-field">Báo cáo Word (.docx, tối đa 10 MB)
         <input type="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" :disabled="busy || saving" @change="selectFile">
       </label>
-      <p v-else class="word-hint">File đã lưu: <strong>{{ sourceFile.name }}</strong></p>
+      <p v-if="!sourceFile && file" class="word-hint">File đang chọn: <strong>{{ file.name }}</strong></p>
+      <p v-if="sourceFile" class="word-hint">File đã lưu: <strong>{{ sourceFile.name }}</strong></p>
       <button type="submit" class="word-submit" :disabled="!file || busy || saving">{{ phase === 'identifying' ? 'AI đang đọc Word…' : 'Đối chiếu toàn bộ Word với Git' }}</button>
     </form>
     <p class="word-hint">Hỗ trợ nhiều mục, danh sách, bảng nhiều dòng và đoạn dài. Ảnh/sơ đồ chưa được đọc bằng OCR.

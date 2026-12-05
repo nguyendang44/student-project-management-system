@@ -292,37 +292,11 @@ public sealed partial class AiGitProgressClient(HttpClient http, IConfiguration 
     /// frontend, backend, persistence and tests into distinct user-visible features.
     /// The model may describe and group; only exact evidence IDs can be persisted.
     /// </summary>
-    public async Task<ProgressAiFeatureReportResult> AnalyzeFeatureReportAsync(
+    public Task<ProgressAiFeatureReportResult> AnalyzeFeatureReportAsync(
         IReadOnlyList<ProgressEvidenceReference> evidence, RepositoryCodeContext? context,
-        CancellationToken ct)
-    {
-        if (evidence.Count == 0) return new ProgressAiFeatureReportResult([], 0, 0, 0, "empty");
-        // A large release can contain many unrelated features. Process all
-        // screened evidence in small local Ollama calls; never silently drop
-        // every citation after the first 100 lines.
-        const int BatchSize = 55;
-        var reports = new List<ProgressAiFeatureReportResult>();
-        for (var start = 0; start < evidence.Count; start += BatchSize)
-        {
-            var batch = evidence.Skip(start).Take(BatchSize).ToArray();
-            reports.Add(await AnalyzeFeatureReportBatchAsync(batch, context, ct));
-        }
-        var merged = GitProgressFeatureReport.Merge(reports.SelectMany(x => x.Items).ToArray());
-        IReadOnlyList<ProgressAiFeature>? consolidated = merged;
-        if (merged.Count > 1)
-        {
-            try { consolidated = await ConsolidateFeaturesAsync(merged, ct); }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-            catch (Exception e) when (e is HttpRequestException or OperationCanceledException or JsonException or
-                InvalidOperationException or KeyNotFoundException or InvalidDataException)
-            { consolidated = null; }
-        }
-        var items = (consolidated ?? merged).Where(x => x.Verification?.Level != "red").ToArray();
-        return new ProgressAiFeatureReportResult(items, reports.Sum(x => x.RawItems),
-            reports.Sum(x => x.ParsedItems), reports.Sum(x => x.RejectedEvidence),
-            items.Length > 0 ? consolidated is null ? "grouping-incomplete" : "accepted" : reports.All(x => x.Status == "empty") ? "empty" : "filtered")
-        { NeedsReview = reports.SelectMany(x => x.NeedsReview).Concat(merged.Where(x => x.Verification?.Level == "red")).ToArray() };
-    }
+        CancellationToken ct, ProgressGroupingCheckpoint? checkpoint = null,
+        Func<ProgressGroupingCheckpoint, Task>? onCheckpoint = null, IReadOnlyList<ProgressFile>? sourceFiles = null) =>
+        GroupFeaturesIncrementallyAsync(evidence, context, ct, checkpoint, onCheckpoint, sourceFiles);
 
     private async Task<ProgressAiFeatureReportResult> AnalyzeFeatureReportBatchAsync(
         IReadOnlyList<ProgressEvidenceReference> bounded, RepositoryCodeContext? context,
@@ -402,12 +376,13 @@ public sealed partial class AiGitProgressClient(HttpClient http, IConfiguration 
             CẤU TRÚC MỖI CHỨC NĂNG:
             - 1 summary từ 50-240 ký tự, rõ kết quả sinh viên đã làm.
             - 1-6 steps, mỗi bước 25-220 ký tự, có evidenceIds.
+            - Không tách điều kiện kiểm tra, transaction, join, sắp xếp, chỉ mục, biến giao diện hay kết thúc tải thành chức năng riêng. Chúng là các bước bên trong mục tiêu nghiệp vụ; thiếu ngữ cảnh thì giữ dưới nhóm bổ sung/thay đổi nhỏ.
             - Không tạo mục chỉ để liệt kê thay đổi kỹ thuật nhỏ. Ưu tiên đầy đủ chức năng độc lập,
               nhưng thà bỏ qua nếu không đủ bằng chứng còn hơn bịa.
             - Tối đa 15 chức năng cho một lần so sánh; không ép phải đủ 15.
 
             NHẬN XÉT VÀ DÒNG CODE ĐÃ ĐƯỢC ĐỊNH DANH (chỉ dùng các ID này):
-            """ + "\n" + JsonSerializer.Serialize(data) + FeatureContextPrompt(context, bounded);
+            """ + "\n" + JsonSerializer.Serialize(data, GroupingJson) + FeatureContextPrompt(context, bounded);
 
         const string featureSchema = """
         {

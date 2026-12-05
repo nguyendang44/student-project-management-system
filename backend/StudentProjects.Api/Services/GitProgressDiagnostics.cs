@@ -38,7 +38,9 @@ public sealed record ProgressReportDiagnostics(
     string? FeatureReportStatus = null,
     int FeatureEvidenceLines = 0,
     int FeatureEvidenceOmitted = 0,
-    bool? GitSourcePartialCoverage = null);
+    bool? GitSourcePartialCoverage = null,
+    ProgressGroupingProgress? Grouping = null,
+    string? GroupingVersion = null);
 
 /// <summary>
 /// A private metadata element in the existing EvidenceJson array avoids a DB migration.
@@ -49,10 +51,12 @@ public static class GitProgressDiagnostics
 {
     private const string Source = "__git-progress-diagnostics-v1";
 
-    public static string Write(IReadOnlyList<object> evidence, ProgressReportDiagnostics diagnostics, ProgressAnalysisCheckpoint? checkpoint = null)
+    public static string Write(IReadOnlyList<object> evidence, ProgressReportDiagnostics diagnostics, ProgressAnalysisCheckpoint? checkpoint = null,
+        ProgressGroupingCheckpoint? groupingCheckpoint = null)
     {
         var rows = new List<object>(evidence) { new { source = Source, diagnostics } };
         if (checkpoint is not null) rows.Add(new { source = GitProgressAnalysisCheckpoint.Source, checkpoint });
+        if (groupingCheckpoint is not null) rows.Add(new { source = GitProgressGroupingCheckpoint.Source, checkpoint = groupingCheckpoint });
         return JsonSerializer.Serialize(rows);
     }
 
@@ -108,5 +112,5 @@ public static class GitProgressDiagnostics
         value.ValueKind == JsonValueKind.Object &&
         value.TryGetProperty("source", out var source) &&
         source.ValueKind == JsonValueKind.String &&
-        source.GetString() is Source or GitProgressAnalysisCheckpoint.Source;
+        source.GetString() is Source or GitProgressAnalysisCheckpoint.Source or GitProgressGroupingCheckpoint.Source;
 }

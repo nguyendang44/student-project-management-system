@@ -9,13 +9,14 @@ using StudentProjects.Infrastructure.Persistence;
 
 namespace StudentProjects.Api.Endpoints;
 
-public static class AuthEndpoints
+public static partial class AuthEndpoints
 {
     public static void MapAuthEndpoints(this IEndpointRouteBuilder app)
     {
         var group = app.MapGroup("/api/v1/auth");
         group.MapPost("/login", Login).AllowAnonymous().RequireRateLimiting("auth-login");
         group.MapPost("/logout", Logout).RequireAuthorization();
+        group.MapPost("/change-password", ChangePassword).RequireAuthorization().RequireRateLimiting("auth-login");
         group.MapGet("/me", Me).RequireAuthorization();
     }
 
