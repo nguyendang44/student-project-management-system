@@ -61,11 +61,14 @@ public static class WeeklyReportsEndpoints
         if (!WeeklyReportRules.CanSubmit(project, user)) return Results.Forbid();
         if (project.Status == StudentProjects.Domain.Enums.ProjectStatus.CANCELLED)
             return Results.Conflict(new { message = "Không thể nộp báo cáo cho đồ án đã hủy." });
-        const int maxRequest = WeeklyReportRules.MaxFileBytes + 32 * 1024;
+        var preferences = await StudentProjects.Api.Configuration.SystemPreferencesStore.Runtime(db,ct);
+        var maxMb=preferences.Values.WeeklyReportMaxMb;
+        var maxBytes=maxMb*1024*1024;
+        var maxRequest = maxBytes + 32 * 1024;
         if (request.HttpContext.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit)
             limit.MaxRequestBodySize = maxRequest;
         if (request.ContentLength > maxRequest)
-            return Results.Json(new { message = "File Word tối đa 10 MB." }, statusCode: 413);
+            return Results.Json(new { message = $"File Word tối đa {maxMb} MB." }, statusCode: 413);
         if (!request.HasFormContentType) return Results.BadRequest(new { message = "Hãy gửi thông tin tuần và một file Word .docx." });
         try
         {
@@ -86,7 +89,7 @@ public static class WeeklyReportsEndpoints
             }
             var file = form.Files.GetFile("file");
             if (form.Files.Count != 1 || file is null) throw new InvalidDataException("Chọn đúng một file Word .docx.");
-            var bytes = await WeeklyReportRules.ReadWordAsync(file, ct);
+            var bytes = await WeeklyReportRules.ReadWordAsync(file, ct, maxBytes);
             var item = new WeeklyReport {
                 ProjectId = projectId, StudentUserId = WeeklyReportRules.Actor(user), GitProgressRunId = reportId,
                 Title = title, WeekStart = dates.Start, WeekEnd = dates.End, Summary = summary,
@@ -105,7 +108,7 @@ public static class WeeklyReportsEndpoints
         }
         catch (BadHttpRequestException e) when (e.StatusCode == 413)
         {
-            return Results.Json(new { message = "File Word tối đa 10 MB." }, statusCode: 413);
+            return Results.Json(new { message = $"File Word tối đa {maxMb} MB." }, statusCode: 413);
         }
     }
 

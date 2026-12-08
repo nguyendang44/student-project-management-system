@@ -18,7 +18,7 @@ public static class WordComparisonNoteEndpoints
     }
     private static object Output(WordComparisonAnnotation row) => new { row.ComparisonId, row.SourceKind, row.Text,
         row.ActorName, row.UpdatedAt, row.Version };
-    private static IResult Missing() => Results.Json(new { message = "Chưa bật phần nhận xét. Chạy scripts/upgrade-word-comparison-annotations.sql trong database ứng dụng rồi thử lại." }, statusCode: 503);
+    private static IResult Missing() => Results.Json(new { message = "Chưa đọc được phần nhận xét. Liên hệ quản trị viên kiểm tra cấu trúc database của ứng dụng." }, statusCode: 503);
     private static IResult Conflict() => Results.Conflict(new { message = "Nhận xét vừa thay đổi. Tải lại nhận xét trước khi lưu; nội dung đang soạn vẫn được giữ." });
     private static async Task<IResult> List(Guid projectId, ClaimsPrincipal user, StudentProjectsDbContext db, WeeklyReportsDbContext weekly, CancellationToken ct)
     {

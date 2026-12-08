@@ -8,6 +8,8 @@ using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using StudentProjects.Api.Endpoints;
+using StudentProjects.Api.Operations;
+using StudentProjects.Api.Configuration;
 using StudentProjects.Api.Services;
 // V080_AUTOMATION_GUIDANCE
 using StudentProjects.Api.Security;
@@ -117,6 +119,12 @@ builder.Services.AddHttpClient<AiGitProgressClient>(client =>
     client.Timeout = TimeSpan.FromMinutes(10);
 }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddDbContext<OperationsDbContext>(options=>options.UseSqlServer(builder.Configuration.GetConnectionString("Default")));
+builder.Services.AddDbContext<SettingsDbContext>(options=>options.UseSqlServer(builder.Configuration.GetConnectionString("Default")));
+builder.Services.AddSingleton<OperationsStore>();
+builder.Services.AddSingleton<AutomationCoordinator>();
+builder.Services.AddSingleton<AuditSnapshotInterceptor>();
+builder.Services.AddDbContext<StudentProjectsDbContext>((services,options)=>options.AddInterceptors(services.GetRequiredService<AuditSnapshotInterceptor>()));
 builder.Services.AddScoped<GitProgressScheduleProcessor>();
 builder.Services.AddHostedService<GitProgressScheduleWorker>();
 builder.Services.AddHostedService<GitProgressWorker>();
@@ -135,6 +143,16 @@ if (string.IsNullOrWhiteSpace(startupKey) || Encoding.UTF8.GetByteCount(startupK
     string.IsNullOrWhiteSpace(app.Configuration["Jwt:Audience"]))
     throw new InvalidOperationException("Configure Jwt:Key (32+ bytes), Jwt:Issuer, Jwt:Audience via user-secrets or environment.");
 if (app.Environment.IsDevelopment()) app.MapOpenApi();
+app.Use(async (context,next)=>{
+ try{await next(context);}
+ catch(OperationCanceledException)when(context.RequestAborted.IsCancellationRequested){throw;}
+ catch(Exception ex){
+  var id=await context.RequestServices.GetRequiredService<OperationsStore>().Fault("http",ex,CancellationToken.None);
+  if(context.Response.HasStarted)throw;
+  context.Response.Clear();context.Response.StatusCode=500;
+  await context.Response.WriteAsJsonAsync(new{code="SYSTEM_ERROR",message="Có lỗi kỹ thuật khi xử lý yêu cầu. Vui lòng thử lại hoặc liên hệ quản trị viên.",traceId=id?.ToString()??context.TraceIdentifier});
+ }
+});
 app.UseRouting();
 app.UseRateLimiter();
 app.UseAuthentication();
@@ -150,6 +168,8 @@ app.MapGitProgressV11Endpoints();
 app.MapWeeklyReportsEndpoints();
 app.MapUserManagementEndpoints();
 app.MapSkeletonEndpoints();
+app.MapOperationsEndpoints();
+app.MapSystemSettingsEndpoints();
 app.MapTopicEndpoints();
 app.MapLecturerSupervisionEndpoints();
 await DevAdminSeeder.SeedAsync(app);

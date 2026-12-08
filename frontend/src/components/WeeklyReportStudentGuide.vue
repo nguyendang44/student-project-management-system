@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import {systemPreferences} from '../features/settings/systemPreferences'
 const templateUrl = import.meta.env.BASE_URL + 'templates/mau-bao-cao-tuan.docx'
 </script>
 <template>
@@ -50,9 +51,9 @@ const templateUrl = import.meta.env.BASE_URL + 'templates/mau-bao-cao-tuan.docx'
       <summary>Quy định nộp, sửa và xóa báo cáo</summary>
       <ul>
         <li>Chọn đúng Project của mình. Kỳ báo cáo từ <strong>1 đến 7 ngày</strong>; ngày kết thúc không trước ngày bắt đầu.</li>
-        <li>Nộp <strong>một file .docx, tối đa 10 MB</strong>, có văn bản đọc được và không đặt mật khẩu. Đổi đuôi .doc/.pdf thành .docx không tạo thành file Word hợp lệ.</li>
+        <li>Nộp <strong>một file .docx, tối đa {{systemPreferences.weeklyReportMaxMb}} MB</strong>, có văn bản đọc được và không đặt mật khẩu. Đổi đuôi .doc/.pdf thành .docx không tạo thành file Word hợp lệ.</li>
         <li>Tên file không quá <strong>180 ký tự</strong>; có thể đặt <code>Bao-cao-tuan-03_HoTen.docx</code>. Tên báo cáo trong biểu mẫu từ <strong>1 đến 200 ký tự</strong>; ghi chú tối đa <strong>4.000 ký tự</strong>.</li>
-        <li>Mẫu tải về là file để điền, chưa phải bài nộp. Thay mọi nội dung trong ngoặc vuông, xóa hướng dẫn và các mục không dùng; kiểm tra lại trước khi tải file lên. Báo cáo quá dài hoặc có cấu trúc quá phức tạp có thể vượt giới hạn đọc dù file dưới 10 MB; nên viết gọn theo từng kỳ.</li>
+        <li>Mẫu tải về là file để điền, chưa phải bài nộp. Thay mọi nội dung trong ngoặc vuông, xóa hướng dẫn và các mục không dùng; kiểm tra lại trước khi tải file lên. Báo cáo quá dài hoặc có cấu trúc quá phức tạp có thể vượt giới hạn đọc dù file dưới giới hạn dung lượng đã đặt; nên viết gọn theo từng kỳ.</li>
         <li>Có thể nộp Word khi chưa có báo cáo Git tham chiếu. Tải mẫu hoặc chọn file chưa tạo bản nộp; chỉ bấm <strong>Nộp báo cáo tuần</strong> và nhận thông báo thành công mới lưu file cho giảng viên.</li>
         <li>Mỗi lần nộp là một bản mới, không ghi đè bản cũ. Khi sửa, nộp file đã chỉnh và đặt tên phiên bản dễ phân biệt; các kết quả đối chiếu cũ không tự đổi theo bản mới.</li>
         <li>Sinh viên chỉ xóa được bản Word của mình chưa có kết quả đối chiếu đã lưu liên kết với bản nộp. Nếu còn kết quả đã lưu, liên hệ giảng viên hoặc nộp bản sửa. Giảng viên có thể xóa bản nộp thừa; lịch sử đối chiếu đã lưu vẫn được giữ.</li>

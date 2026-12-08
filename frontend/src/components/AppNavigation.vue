@@ -4,6 +4,7 @@ import { useRoute } from 'vue-router'
 import { modules, type ModuleSpec } from '../app/modules'
 import { useAuthStore } from '../stores/auth'
 import AppIcon from './AppIcon.vue'
+import {systemPreferences} from '../features/settings/systemPreferences'
 withDefaults(defineProps<{ compact?: boolean; mobile?: boolean; unread?: number }>(), { compact:false, mobile:false, unread:0 })
 const emit = defineEmits<{ toggle: []; navigate: [] }>()
 const route=useRoute(), auth=useAuthStore()
@@ -30,8 +31,8 @@ function destination(item: ModuleSpec) {
 <template>
   <div class="sp-navigation" :class="{'is-compact':compact,'is-admin':auth.role==='Admin'}">
     <div class="sp-nav-brand-row">
-      <RouterLink to="/dashboard" class="sp-nav-brand" :title="compact ? 'StudentProjects — Dashboard' : undefined" aria-label="StudentProjects, về Dashboard" @click="emit('navigate')">
-        <span class="sp-nav-mark" aria-hidden="true">SP</span><span v-if="!compact" class="sp-nav-brand-copy"><strong>StudentProjects</strong><small>Quản lý đồ án sinh viên</small></span>
+      <RouterLink to="/dashboard" class="sp-nav-brand" :title="systemPreferences.systemName+' — Dashboard'" :aria-label="systemPreferences.systemName+', về Dashboard'" @click="emit('navigate')">
+        <span class="sp-nav-mark" aria-hidden="true">SP</span><span v-if="!compact" class="sp-nav-brand-copy"><strong>{{systemPreferences.systemName}}</strong><small :title="systemPreferences.systemDescription">{{systemPreferences.systemDescription}}</small></span>
       </RouterLink>
       <button type="button" class="sp-nav-toggle" :aria-label="mobile ? 'Đóng menu' : compact ? 'Mở rộng menu' : 'Thu gọn menu'" :title="mobile ? 'Đóng menu' : compact ? 'Mở rộng menu' : 'Thu gọn menu'" @click="emit('toggle')"><AppIcon :name="mobile ? 'close' : compact ? 'expand' : 'collapse'" :size="18" /></button>
     </div>
@@ -44,7 +45,7 @@ function destination(item: ModuleSpec) {
         </RouterLink>
       </component>
     </div>
-    <div class="sp-nav-footer"><span class="sp-nav-footer-mark" aria-hidden="true"></span><div v-if="!compact"><strong>StudentProjects</strong><span>Hỗ trợ học tập và hướng dẫn</span></div></div>
+    <div class="sp-nav-footer"><span class="sp-nav-footer-mark" aria-hidden="true"></span><div v-if="!compact"><strong>{{systemPreferences.systemName}}</strong><span>Hỗ trợ học tập và hướng dẫn</span></div></div>
   </div>
 </template>
 <style scoped>
@@ -53,8 +54,8 @@ function destination(item: ModuleSpec) {
 .sp-nav-brand { display:flex; align-items:center; min-width:0; gap:11px; flex:1; text-decoration:none; }
 .sp-nav-mark { display:grid; place-items:center; width:43px; height:43px; flex:none; border-radius:13px; color:#fff; font-size:17px; font-weight:800; background:linear-gradient(140deg,#326cf0,#214fbd); box-shadow:0 4px 10px #2455c41c; }
 .sp-nav-brand-copy { min-width:0; }
-.sp-nav-brand strong { display:block; color:#1a2e4b; font-size:16px; letter-spacing:-.6px; font-weight:750; white-space:nowrap; }
-.sp-nav-brand small { display:block; color:#7c8ca4; font-size:10px; margin-top:5px; white-space:nowrap; }
+.sp-nav-brand strong { display:block; color:#1a2e4b; font-size:16px; letter-spacing:-.6px; font-weight:750; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.sp-nav-brand small { display:block; color:#7c8ca4; font-size:10px; margin-top:5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .sp-nav-toggle { width:28px; height:32px; flex:none; display:grid; place-items:center; padding:0; border:0; border-radius:7px; background:transparent; color:#8695ac; cursor:pointer; }
 .sp-nav-toggle:hover { color:#245cda; background:#edf3ff; }
 .sp-nav-scroll { flex:1; min-height:0; overflow:auto; scrollbar-width:thin; scrollbar-color:#d5dfef transparent; padding:13px 15px 20px; overscroll-behavior:contain; }
@@ -91,4 +92,5 @@ function destination(item: ModuleSpec) {
 .sp-nav-group[open]>summary svg { transform:rotate(90deg); }
 .sp-nav-group>summary:focus-visible { outline:3px solid #a7c2ff;outline-offset:2px; }
 @media(prefers-reduced-motion:reduce) { .sp-nav-link { transition:none; } }
+.sp-nav-footer>div{min-width:0}.sp-nav-footer strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 </style>

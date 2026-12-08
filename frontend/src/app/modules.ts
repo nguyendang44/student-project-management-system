@@ -606,7 +606,7 @@ export const modules: ModuleSpec[] = [
     "id": "automation",
     "path": "/automation",
     "group": "Quản trị",
-    "title": "Automation",
+    "title": "Tác vụ tự động",
     "description": "Kiểm tra deadline và nhật ký tác vụ theo lịch",
     "roles": [
       "Admin"

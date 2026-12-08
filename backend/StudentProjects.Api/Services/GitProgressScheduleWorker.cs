@@ -94,7 +94,7 @@ public sealed class GitProgressScheduleProcessor(StudentProjectsDbContext db,Git
     }
 }
 
-public sealed class GitProgressScheduleWorker(IServiceScopeFactory scopes,ILogger<GitProgressScheduleWorker> logger) : BackgroundService
+public sealed class GitProgressScheduleWorker(IServiceScopeFactory scopes,ILogger<GitProgressScheduleWorker> logger,StudentProjects.Api.Operations.AutomationCoordinator coordinator) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -102,9 +102,9 @@ public sealed class GitProgressScheduleWorker(IServiceScopeFactory scopes,ILogge
         while(!stoppingToken.IsCancellationRequested) {
             try {
                 await using var scope = scopes.CreateAsyncScope();
-                await scope.ServiceProvider.GetRequiredService<GitProgressScheduleProcessor>().TickAsync(stoppingToken);
+                await coordinator.Run("git-schedules",token=>scope.ServiceProvider.GetRequiredService<GitProgressScheduleProcessor>().TickAsync(token),stoppingToken);
             } catch (OperationCanceledException) when(stoppingToken.IsCancellationRequested) { break; }
-            catch (Exception ex) { logger.LogWarning(ex,"Git comparison schedules unavailable; check upgrade-git-progress-schedules.sql"); }
+            catch (Exception ex) { logger.LogWarning(ex,"Git comparison schedules unavailable; verify the configured database schema (database/README.md)"); }
             try { await Task.Delay(TimeSpan.FromSeconds(10),stoppingToken); } catch(OperationCanceledException) { break; }
         }
     }

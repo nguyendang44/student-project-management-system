@@ -26,12 +26,12 @@ This increment implements FR-03 (Student accounts), FR-04 (Lecturer accounts), a
 
 Input validation failures return 400; duplicate email/code return 409; missing resources return 404; unauthorized and forbidden requests return 401/403. SQL Server uniqueness conflicts are handled in addition to existence checks. StudentCode is stored uppercase for uniqueness and consistency.
 
-## Applying v0.4 to an existing v0.3 install
+## Installation with the consolidated database
 
-1. **Back up** the project. Stop Backend (`Ctrl+C` or stop `StudentProjects.Api`) before overwriting code and running build/test, to avoid DLL file locking.
-2. Unzip the `v0.4-patch.zip` and copy the **contents** of its `student-project-management-system/` folder to the corresponding root `C:\Users\dawn\student-project-management-system`, merging directories.
-3. Your SQL Server LocalDB database and Admin account should **not** be removed, reset, or re-seeded. Do not rerun `setup-auth.ps1`.
-4. The v0.3 DbContext already declares `StudentProfile`, `LecturerProfile`, `AuditEntry`, `Users`, and `Roles`. This update does **not change the EF entity model** and therefore **does not require a new migration if these tables were created by your original v0.3 migration**. Since the migration was generated locally on Windows and is not included in the source archive, confirm these tables exist first. If any table is missing, inspect your local migration history and generate/review a non-destructive additive EF migration before running the feature. Do not wipe the database.
+1. Back up your project and stop the backend before copying source files.
+2. An already configured database keeps its existing data. No old stage SQL or schema installer needs to be reapplied for routine application startup.
+3. For a NEW/EMPTY database, run the entire `database/StudentProjectsFull.sql` once. This includes Users, Roles, Students, Lecturers, AuditEntries and all other current modules.
+4. Set the backend connection to the chosen database. Follow [database/README.md](../database/README.md); do not run the fresh-creation script on an existing populated database.
 5. Build and test from repo root:
 
 ```powershell

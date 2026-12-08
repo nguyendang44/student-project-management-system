@@ -7,7 +7,7 @@ namespace StudentProjects.Api.Endpoints;
 public static partial class ProjectProgressV07Endpoints
 {
     public sealed record CriterionCommentInput(Guid RequestId, string? Text);
-    private static IResult CommentsUnavailable() => Results.Json(new { message = "Chưa bật nhận xét đầu việc. Chạy scripts/upgrade-milestone-criterion-comments.sql trong database ứng dụng rồi thử lại." }, statusCode:503);
+    private static IResult CommentsUnavailable() => Results.Json(new { message = "Chưa đọc được nhận xét đầu việc. Liên hệ quản trị viên kiểm tra cấu trúc database của ứng dụng." }, statusCode:503);
     private static object CommentOutput(MilestoneCriterionComment c) => new { c.Id, c.CriterionId, c.ActorName, c.Text, c.CreatedAt };
     private static async Task<IResult> ReadCriterionComments(Guid id, ClaimsPrincipal user, StudentProjectsDbContext db, CancellationToken ct)
     {

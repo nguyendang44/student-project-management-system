@@ -73,18 +73,19 @@ public static class WeeklyReportRules
             throw new InvalidDataException("Chọn file Word .docx có tên không quá 180 ký tự.");
         return value;
     }
-    public static async Task<byte[]> ReadWordAsync(IFormFile file, CancellationToken ct)
+    public static async Task<byte[]> ReadWordAsync(IFormFile file, CancellationToken ct, int maxBytes = MaxFileBytes)
     {
+        if(maxBytes<1024*1024||maxBytes>MaxFileBytes)throw new ArgumentOutOfRangeException(nameof(maxBytes));
         _ = FileName(file.FileName);
-        if (file.Length <= 0 || file.Length > MaxFileBytes)
-            throw new InvalidDataException("File Word phải có nội dung và không vượt quá 10 MB.");
+        if (file.Length <= 0 || file.Length > maxBytes)
+            throw new InvalidDataException($"File Word phải có nội dung và không vượt quá {maxBytes/1024/1024} MB.");
         await using var source = file.OpenReadStream();
         using var content = new MemoryStream();
         var buffer = new byte[64 * 1024];
         int read;
         while ((read = await source.ReadAsync(buffer, ct)) != 0)
         {
-            if (content.Length + read > MaxFileBytes) throw new InvalidDataException("File Word tối đa 10 MB.");
+            if (content.Length + read > maxBytes) throw new InvalidDataException($"File Word tối đa {maxBytes/1024/1024} MB.");
             await content.WriteAsync(buffer.AsMemory(0, read), ct);
         }
         if (content.Length != file.Length) throw new InvalidDataException("File được tải chưa đầy đủ. Hãy chọn lại file.");

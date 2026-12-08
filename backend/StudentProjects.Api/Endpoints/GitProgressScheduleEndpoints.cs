@@ -82,5 +82,5 @@ public static class GitProgressScheduleEndpoints
         } catch (DbUpdateConcurrencyException) { return Results.Conflict(new { message = "Lịch vừa được cập nhật. Làm mới rồi thử lại." }); }
         catch (Exception e) when(e is DbException or DbUpdateException) { return SchemaMissing(); }
     }
-    private static IResult SchemaMissing() => Results.Json(new { message = "Chưa đọc được lịch hẹn. Kiểm tra database và chạy scripts/upgrade-git-progress-schedules.sql." },statusCode:503);
+    private static IResult SchemaMissing() => Results.Json(new { message = "Chưa đọc được lịch hẹn. Kiểm tra kết nối và cấu trúc database của ứng dụng." },statusCode:503);
 }

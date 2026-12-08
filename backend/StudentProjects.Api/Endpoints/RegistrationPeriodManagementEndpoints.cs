@@ -54,6 +54,8 @@ public static partial class TopicEndpoints
         if(!CalendarTimes(input,out var start,out var end))return Invalid("Nhập tên đợt và ngày hợp lệ; ngày kết thúc không trước ngày bắt đầu.");
         if(await db.RegistrationPeriods.AnyAsync(p=>p.Name==input!.Name!.Trim(),ct))return Conflict("Tên đợt đã tồn tại. Vui lòng tải lại danh sách.");
         var period=new RegistrationPeriod{Name=input!.Name!.Trim(),StartsAt=start,EndsAt=end,IsOpen=input.IsOpen};db.RegistrationPeriods.Add(period);
+        var preferences=await StudentProjects.Api.Configuration.SystemPreferencesStore.Runtime(db,ct);
+        if(preferences.Available)db.SystemSettings.Add(new(){Key=StudentProjects.Api.Configuration.SystemPreferencesStore.ReminderKey(period.Id),Value=System.Text.Json.JsonSerializer.Serialize(new StudentProjects.Api.Configuration.RegistrationReminderRule(preferences.Values.RegistrationReminderDays,preferences.Values.RegistrationNotifications)),CreatedAt=clock.GetUtcNow(),UpdatedAt=clock.GetUtcNow()});
         db.AuditEntries.Add(new(){ActorUserId=Actor(actor),Action="REGISTRATION_PERIOD_CREATED",EntityName="RegistrationPeriod",EntityId=period.Id});await db.SaveChangesAsync(ct);
         return Results.Created($"/api/v1/registration-periods/{period.Id}",CalendarItem(period,clock.GetUtcNow()));
     }

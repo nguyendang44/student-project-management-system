@@ -5,6 +5,7 @@ import { useNotificationBadgeStore } from '../stores/notificationBadge'
 import { v08Api } from '../features/v08/v08.api'
 import { useAuthStore } from '../stores/auth'
 import AppIcon from './AppIcon.vue'
+import {refreshPreferences} from '../features/settings/systemPreferences'
 import AppNavigation from './AppNavigation.vue'
 
 const route=useRoute(), router=useRouter(), auth=useAuthStore(), badge=useNotificationBadgeStore()
@@ -49,7 +50,7 @@ function drawerKeys(event: KeyboardEvent) {
     event.preventDefault();last.focus()
   } else if(!event.shiftKey && document.activeElement===last) { event.preventDefault();first.focus() }
 }
-watch(()=>route.fullPath,closeMenu)
+watch(()=>route.fullPath,()=>{closeMenu();void refreshPreferences()})
 let unreadSequence=0, disposed=false
 let v08Timer:ReturnType<typeof setInterval>|undefined
 async function reloadUnreadV08() {
@@ -59,6 +60,7 @@ async function reloadUnreadV08() {
   catch { /* A notification error must not prevent navigation. */ }
 }
 onMounted(()=>{
+  void refreshPreferences()
   try { compact.value=localStorage.getItem('studentprojects.nav.compact')==='true' } catch { /* Use expanded menu. */ }
   media=window.matchMedia('(max-width: 900px)');setMobile();media.addEventListener('change',setMobile)
   window.addEventListener('focus',reloadUnreadV08);void reloadUnreadV08()

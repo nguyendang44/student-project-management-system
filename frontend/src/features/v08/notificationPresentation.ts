@@ -2,7 +2,7 @@ import type { NotificationV08 } from './v08.api'
 export type NotificationCategory = 'progress' | 'requests' | 'results' | 'plans' | 'weekly' | 'guidance' | 'system'
 const categories: Record<string, NotificationCategory> = {
   PRISK:'progress', PDUE:'progress', PLATE:'progress', CRISK:'progress', CDUE:'progress', CLATE:'progress', CDEAD:'progress', CREVIEW:'progress', DUE:'progress', LATE:'progress', PDEAD:'progress',
-  REQ:'requests', REQEV:'requests', SUB:'results', REVIEW:'results', PLAN:'plans', WEEKLY:'weekly', WORDREVIEW:'weekly', MEET:'guidance', MEETOK:'guidance',
+  REGDUE:'requests', REQ:'requests', REQEV:'requests', SUB:'results', REVIEW:'results', PLAN:'plans', WEEKLY:'weekly', WORDREVIEW:'weekly', MEET:'guidance', MEETOK:'guidance',
 }
 export const categoryLabels: Record<NotificationCategory,string> = { progress:'Tiến độ',requests:'Yêu cầu hướng dẫn',results:'Kết quả',plans:'Kế hoạch',weekly:'Báo cáo tuần',guidance:'Nhật ký',system:'Hệ thống' }
 const paths = new Set(['/milestones','/progress','/submissions','/evaluations','/guidance','/lecturer-requests','/lecturer-confirmation','/topic-registrations','/topic-hub','/project-hub','/ai-analysis'])
@@ -25,6 +25,7 @@ export function presentNotification(item: NotificationV08) {
   if (category === 'progress') title = danger ? 'Cập nhật quá hạn hoặc đến hạn' : 'Cập nhật tiến độ đồ án'
   if (kind === 'PRISK') title = code === 'OVERDUE' ? 'Đồ án đã quá hạn' : code === 'DUE_TODAY' ? 'Đồ án đến hạn hôm nay' : 'Đồ án có nguy cơ trễ hạn'
   if (['CRISK','CDUE','CLATE'].includes(kind)) title = danger ? 'Đầu việc đã quá hạn' : 'Đầu việc cần chú ý về tiến độ'
+  if (kind === 'REGDUE') title = 'Đợt đăng ký sắp kết thúc'
   if (kind === 'REQ') title = 'Sinh viên gửi yêu cầu hướng dẫn'
   if (kind === 'REQEV') title = 'Cập nhật yêu cầu hướng dẫn'
   if (kind === 'SUB') title = 'Sinh viên đã nộp kết quả Milestone'

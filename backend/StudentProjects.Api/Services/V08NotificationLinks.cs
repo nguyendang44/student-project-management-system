@@ -33,6 +33,7 @@ public static class V08NotificationLinks
             if (fields.Length < 3 || fields[0] != "V08" || !Guid.TryParseExact(fields[2], "N", out var id))
                 continue;
             var kind = fields[1];
+            if (kind == "REGDUE") { if(user.IsInRole("Student")) result[type]="/topic-registrations"; continue; }
             if (kind == "REQ") requestIds.Add(id);
             else if (kind == "REQEV") requestEventIds.Add(id);
             else if (kind is "DUE" or "LATE") milestoneIds.Add(id);

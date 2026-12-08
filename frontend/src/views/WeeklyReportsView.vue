@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import ListSearch from '../components/ListSearch.vue'
 import { useListSearch } from '../composables/useListSearch'
+import {systemPreferences,refreshPreferences,preferencesError} from '../features/settings/systemPreferences'
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
@@ -43,14 +44,14 @@ const datesValid = computed(() => {
   return Number.isFinite(first) && Number.isFinite(last) && last >= first && last - first <= 6 * 86400000
 })
 const valid = computed(() => !!projectId.value && !!file.value && title.value.trim().length > 0 && title.value.trim().length <= 200 &&
-  summary.value.length <= 4000 && datesValid.value && /\.docx$/i.test(file.value.name) && file.value.size > 0 && file.value.size <= 10 * 1024 * 1024)
+  summary.value.length <= 4000 && datesValid.value && /\.docx$/i.test(file.value.name) && file.value.size > 0 && file.value.size <= systemPreferences.weeklyReportMaxMb * 1024 * 1024)
 function date(value: string) { return value.split('T')[0]!.split('-').reverse().join('/') }
 function time(value: string) { return new Intl.DateTimeFormat('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', dateStyle: 'short', timeStyle: 'short', hour12: false }).format(new Date(value)) }
 function selectFile(event: Event) {
   file.value = (event.target as HTMLInputElement).files?.item(0) ?? null
   error.value = ''; message.value = ''
-  if (file.value && (!/\.docx$/i.test(file.value.name) || !file.value.size || file.value.size > 10 * 1024 * 1024)) {
-    error.value = 'Chọn file Word .docx có nội dung, tối đa 10 MB.'; file.value = null; return
+  if (file.value && (!/\.docx$/i.test(file.value.name) || !file.value.size || file.value.size > systemPreferences.weeklyReportMaxMb * 1024 * 1024)) {
+    error.value = `Chọn file Word .docx có nội dung, tối đa ${systemPreferences.weeklyReportMaxMb} MB.`; file.value = null; return
   }
   if (file.value && !title.value.trim()) title.value = file.value.name.replace(/\.docx$/i, '').slice(0, 200)
 }
@@ -72,6 +73,9 @@ async function submit() {
   const id = projectId.value
   writeBusy.value = true; error.value = ''; message.value = ''
   try {
+    await refreshPreferences(true)
+    if(disposed||projectId.value!==id)return
+    if(!valid.value)throw new Error(`Kiểm tra thông tin báo cáo; file Word tối đa ${systemPreferences.weeklyReportMaxMb} MB.`)
     await weeklyReportsApi.submit(id, { title: title.value.trim(), weekStart: weekStart.value, weekEnd: weekEnd.value,
       summary: summary.value.trim(), gitProgressRunId: selectedGitReport.value?.id }, file.value)
     if (disposed || projectId.value !== id) return
@@ -137,7 +141,7 @@ watch(projectId, () => {
   if (fileInput.value) fileInput.value.value = ''
   void load()
 })
-onMounted(load)
+onMounted(()=>{void refreshPreferences();void load()})
 onUnmounted(() => { disposed = true; listRequest?.abort(); fileRequest?.abort() })
 
 const { listQuery, canSearch, filterList } = useListSearch(true)
@@ -158,7 +162,8 @@ const { listQuery, canSearch, filterList } = useListSearch(true)
         <label>Từ ngày<input v-model="weekStart" type="date" required :disabled="writeBusy"></label>
         <label>Đến ngày<input v-model="weekEnd" type="date" required :min="weekStart" :disabled="writeBusy"></label>
         <p v-if="!datesValid" class="weekly-error wide">Khoảng báo cáo cần từ 1 đến 7 ngày, ngày kết thúc không trước ngày bắt đầu.</p>
-        <label class="wide upload-box">Báo cáo Word (.docx, tối đa 10 MB)
+        <p v-if="preferencesError" class="wide muted" role="status">{{preferencesError}}</p>
+        <label class="wide upload-box">Báo cáo Word (.docx, tối đa {{systemPreferences.weeklyReportMaxMb}} MB)
           <input ref="fileInput" type="file" required accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" :disabled="writeBusy" @change="selectFile">
           <small v-if="file">{{ file.name }} · {{ (file.size / 1024).toFixed(0) }} KB</small>
         </label>

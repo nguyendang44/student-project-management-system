@@ -168,5 +168,5 @@ public static class WordComparisonHistoryEndpoints
         catch (Exception e) when (e is DbException or DbUpdateException) { return SchemaMissing(); }
     }
     private static IResult SchemaMissing() => Results.Json(new {
-        message = "Chưa đọc/lưu được lịch sử đối chiếu. Kiểm tra database và chạy scripts/upgrade-word-comparison-history.sql trong database ứng dụng." }, statusCode: 503);
+        message = "Chưa đọc/lưu được lịch sử đối chiếu. Kiểm tra kết nối và cấu trúc database của ứng dụng." }, statusCode: 503);
 }

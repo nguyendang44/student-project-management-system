@@ -10,7 +10,7 @@ namespace StudentProjects.Api.Services;
 /// No client-issued notification creation. Unique SQL index prevents duplicate dispatches.
 /// Single-flight within an API host; events are kept idempotent across host restarts.
 /// </summary>
-public sealed class V08NotificationEngine(IServiceScopeFactory scopeFactory, ILogger<V08NotificationEngine> logger)
+public sealed class V08NotificationEngine(IServiceScopeFactory scopeFactory, ILogger<V08NotificationEngine> logger, TimeProvider clock)
 {
     private readonly SemaphoreSlim _singleFlight = new(1, 1);
     private static readonly TimeZoneInfo Vietnam = ResolveVietnamTimeZone();
@@ -103,7 +103,9 @@ public sealed class V08NotificationEngine(IServiceScopeFactory scopeFactory, ILo
         {
             using var scope = scopeFactory.CreateScope();
             var db = scope.ServiceProvider.GetRequiredService<StudentProjectsDbContext>();
-            var now = DateTimeOffset.UtcNow;
+            var now = clock.GetUtcNow();
+            var preferences=await StudentProjects.Api.Configuration.SystemPreferencesStore.Runtime(db,ct);
+            if(preferences.Available)await StudentProjects.Api.Configuration.RegistrationReminderNotifications.Refresh(db,now,ct);
             // V094_REQUEST_NOTIFICATIONS: requests exist BEFORE Projects, so this must run
             // before the early return for accounts without a Project.
             await RefreshRequestNotificationsAsync(db, now, ct);
@@ -155,7 +157,7 @@ public sealed class V08NotificationEngine(IServiceScopeFactory scopeFactory, ILo
             }
             // Notify the assigned lecturer once per uploaded Word report. File bytes are never loaded.
             var weekly = scope.ServiceProvider.GetService<WeeklyReportsDbContext>();
-            if (weekly is not null)
+            if (weekly is not null && preferences.Values.WeeklyUploadNotifications)
             {
                 try
                 {
@@ -290,7 +292,7 @@ public sealed class V08NotificationEngine(IServiceScopeFactory scopeFactory, ILo
     }
 }
 
-public sealed class V08NotifierWorker(IServiceScopeFactory scopeFactory, ILogger<V08NotifierWorker> logger)
+public sealed class V08NotifierWorker(IServiceScopeFactory scopeFactory, ILogger<V08NotifierWorker> logger, StudentProjects.Api.Operations.AutomationCoordinator coordinator)
     : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -301,7 +303,7 @@ public sealed class V08NotifierWorker(IServiceScopeFactory scopeFactory, ILogger
             try
             {
                 using var scope = scopeFactory.CreateScope();
-                await scope.ServiceProvider.GetRequiredService<V08NotificationEngine>().RefreshAsync(stoppingToken);
+                await coordinator.Run("notifications", token => scope.ServiceProvider.GetRequiredService<V08NotificationEngine>().RefreshAsync(token), stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (Exception ex) { logger.LogWarning(ex, "v0.8 notification cycle failed; check DB upgrade."); }

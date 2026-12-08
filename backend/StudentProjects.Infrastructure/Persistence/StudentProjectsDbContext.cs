@@ -5,7 +5,7 @@ namespace StudentProjects.Infrastructure.Persistence;
 
 /// <summary>
 /// Week 3 relational model plus functional Users/Roles authentication schema.
-/// No automatic migrations run on startup; apply using dotnet ef database update.
+/// No automatic migrations run on startup. Fresh installations use database/StudentProjectsFull.sql once.
 /// Business invariants spanning multiple rows still require transactional application logic.
 /// </summary>
 public sealed class StudentProjectsDbContext(DbContextOptions<StudentProjectsDbContext> options) : DbContext(options)
