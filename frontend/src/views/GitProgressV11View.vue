@@ -4,10 +4,12 @@ import ListSearch from '../components/ListSearch.vue'
 import { useListSearch } from '../composables/useListSearch'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import GitProgressStages from '../components/GitProgressStages.vue'
+import { runLabel } from '../features/gitProgress/gitProgress.presentation'
 import GitProgressSchedules from '../components/GitProgressSchedules.vue'
 import GitProgressVerificationPanel from '../components/GitProgressVerificationPanel.vue'
 import GitProgressVerificationFilter from '../components/GitProgressVerificationFilter.vue'
-import { isReview, matchesVerification, verificationCounts, type VerificationFilter } from '../features/gitProgress/gitProgress.verification'
+import { isReview, matchesVerification, verificationOf, verificationCounts, type VerificationFilter } from '../features/gitProgress/gitProgress.verification'
 
 import { HttpError } from '../api/client'
 import { useAuthStore } from '../stores/auth'
@@ -35,11 +37,36 @@ const loading = ref(false)
 const error = ref('')
 const info = ref('')
 const deletingId = ref('')
+const historyQuery = ref('')
+const historyRuns = computed(() => {
+  const query = historyQuery.value.trim().toLowerCase().replace(/\s+/g, '')
+  return runs.value.filter(run => !query || `${run.baseSha}→${run.headSha}`.toLowerCase().includes(query))
+})
+const viewedDifferentPair = computed(() => !!active.value &&
+  (active.value.baseSha.toLowerCase() !== baseSha.value.toLowerCase() || active.value.headSha.toLowerCase() !== headSha.value.toLowerCase()))
+const fetchedAt = ref<string | null>(null)
+const viewing = ref(false)
+const clock = ref(Date.now())
+let clockTimer: ReturnType<typeof setInterval> | undefined
+let disposed = false, scopeVersion = 0, viewVersion = 0, actionVersion = 0
+const elapsed = computed(() => {
+  if (!active.value || !['PENDING', 'RUNNING'].includes(active.value.status)) return ''
+  const seconds = Math.max(0, Math.floor((clock.value - new Date(active.value.createdAt).getTime()) / 1000))
+  return `${Math.floor(seconds / 60)} phút ${seconds % 60} giây`
+})
+function commitMeta(sha: string) {
+  const commit = commits.value.find(row => row.sha === sha)
+  return commit ? `${commit.author || 'Chưa rõ tác giả'} · ${fmt(commit.committedAt)}` : ''
+}
+function sameScope(version: number, repo: string) { return !disposed && version === scopeVersion && repositoryId.value === repo }
+function acceptReport(report: GitProgressRun) { active.value = report; fetchedAt.value = new Date().toISOString() }
+
 let timer: ReturnType<typeof setTimeout> | undefined
 const canRun = computed(() => auth.role === 'Lecturer' || auth.role === 'Admin')
 async function refreshScheduledHistory(repoId: string) {
   if (repoId !== repositoryId.value) return
-  try { const rows = await gitProgressApi.list(repoId); if (repositoryId.value === repoId) runs.value = rows } catch { /* The schedule panel reports its status separately. */ }
+  const version = scopeVersion
+  try { const rows = await gitProgressApi.list(repoId); if (sameScope(version, repoId)) runs.value = rows } catch { /* The schedule panel reports its status separately. */ }
 }
 const shaOkay = (sha: string) => /^[0-9a-f]{40}$/i.test(sha)
 // GitHub returns commits newest first. When selecting inside the list, Base
@@ -115,7 +142,7 @@ const aiDiagnosticSummary = computed(() => {
     return 'Báo cáo gom các thao tác GitHub liên quan thành mục công việc theo bằng chứng Git. Xem mức xác minh riêng của từng nhóm.'
   if (evidence.value.some(x => x.source === 'diff-feature-report'))
     return 'Các nhóm AI chỉ chứng minh tuyến API hoặc chưa đủ căn cứ. Báo cáo hiển thị từng thao tác API có bằng chứng từ Git diff; không phải danh sách chức năng đã hoàn thành.'
-  if (d.featureReportStatus === 'accepted') return `AI đã tổng hợp ${d.featureReportAccepted ?? d.featureGroups} chức năng/công việc từ các dòng thay đổi có bằng chứng.`
+  if (d.featureReportStatus === 'accepted') return `AI đã tổng hợp ${workItems.value.length} nhóm công việc đang hiển thị từ các dòng thay đổi có bằng chứng.`
   if (d.featureReportStatus === 'empty') return 'AI chưa tìm thấy đủ bằng chứng để xác định chức năng riêng biệt; không có nghĩa sinh viên không làm việc.'
   if (d.featureReportStatus === 'filtered') return 'AI có trả nhóm chức năng nhưng chưa nhóm nào vượt qua kiểm tra bằng chứng. Các thay đổi Git vẫn được lưu.'
   if (d.featureReportStatus === 'error') return 'Không tạo được báo cáo chức năng từ Ollama; hệ thống giữ báo cáo bằng chứng Git dự phòng.'
@@ -129,7 +156,7 @@ const explanationDiagnosticSummary = computed(() => {
     return 'Báo cáo gom các thao tác GitHub liên quan thành mục công việc theo bằng chứng Git. Xem mức xác minh riêng của từng nhóm.'
   if (evidence.value.some(x => x.source === 'diff-feature-report'))
     return `Ollama có ${d.featureReportAccepted ?? 0} nhóm đạt bộ lọc gốc; báo cáo sử dụng các thao tác API đối chiếu trực tiếp từ Git để tránh gộp hoặc đặt tên sai.`
-  if (d.featureReportStatus === 'accepted') return `Đã giữ ${d.featureReportAccepted ?? 0} chức năng có các bước và trích dẫn Git.`
+  if (d.featureReportStatus === 'accepted') return `Đã giữ ${workItems.value.length} nhóm công việc có các bước và trích dẫn Git.`
   if (d.featureReportStatus === 'empty') return 'Không có nhóm chức năng đủ bằng chứng để lập báo cáo.'
   if (d.featureReportStatus === 'filtered') return 'Các nhóm AI trả về bị loại vì thiếu trích dẫn hợp lệ hoặc mô tả vượt quá bằng chứng.'
   if (d.featureReportStatus === 'error') return 'Lượt tổng hợp chức năng bị lỗi; dữ kiện Git không bị xóa.'
@@ -220,7 +247,14 @@ function failure(e: unknown): string {
   if (e instanceof HttpError) return e.payload?.message || `API lỗi ${e.status}`
   return e instanceof Error ? e.message : 'Đã xảy ra lỗi.'
 }
-function fmt(date: string | null | undefined): string { return date ? new Date(date).toLocaleString('vi-VN') : 'Chưa có' }
+function fmt(date: string | null | undefined): string { return date ? new Date(date).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour12: false }) : 'Chưa có' }
+function historyTime(date: string): string {
+  const parsed = new Date(date)
+  return Number.isNaN(parsed.getTime()) ? 'Chưa có thời gian' : new Intl.DateTimeFormat('vi-VN', {
+    timeZone: 'Asia/Ho_Chi_Minh', day: '2-digit', month: '2-digit', year: 'numeric',
+    hour: '2-digit', minute: '2-digit', hour12: false,
+  }).format(parsed)
+}
 function compareLink(): string | undefined {
   if (!active.value || !shaOkay(active.value.baseSha) || !shaOkay(active.value.headSha)) return undefined
   try {
@@ -251,106 +285,157 @@ function downloadReport() {
 function stopPolling() { if (timer) clearTimeout(timer); timer = undefined }
 function poll() {
   stopPolling()
-  if (!active.value || !['PENDING', 'RUNNING'].includes(active.value.status)) return
-  const id = active.value.id
+  if (disposed || !active.value || !['PENDING', 'RUNNING'].includes(active.value.status)) return
+  const id = active.value.id, repo = repositoryId.value, version = scopeVersion, view = viewVersion
   timer = setTimeout(async () => {
     try {
-      if (active.value?.id === id) {
-        active.value = await gitProgressApi.get(id)
-        if (repositoryId.value) runs.value = await gitProgressApi.list(repositoryId.value)
-      }
-    } catch (e) { error.value = failure(e) }
-    poll()
+      const report = await gitProgressApi.get(id)
+      if (!sameScope(version, repo) || view !== viewVersion || active.value?.id !== id) return
+      if (report.projectId !== projectId.value || report.repositoryLinkId !== repo) return
+      acceptReport(report)
+      const rows = await gitProgressApi.list(repo)
+      if (!sameScope(version, repo) || view !== viewVersion || active.value?.id !== id) return
+      runs.value = rows
+    } catch (e) { if (sameScope(version, repo) && view === viewVersion) error.value = failure(e) }
+    if (sameScope(version, repo) && view === viewVersion) poll()
   }, 4000)
 }
 async function loadProjects() {
-  loading.value = true
-  error.value = ''
-  try {
-    projects.value = await projectProgressApi.projects()
-    const wanted = typeof route.query.projectId === 'string' ? route.query.projectId : ''
-    projectId.value = projects.value.find(p => p.id === wanted)?.id || projects.value[0]?.id || ''
-  } catch (e) { error.value = failure(e) }
-  finally { loading.value = false }
-}
-async function loadRepos() {
-  stopPolling(); repos.value = []; repositoryId.value = ''; active.value = null; runs.value = []
-  if (!projectId.value) return
   loading.value = true; error.value = ''
   try {
-    repos.value = await githubApi.list(projectId.value)
+    const rows = await projectProgressApi.projects()
+    if (disposed) return
+    projects.value = rows
+    const wanted = typeof route.query.projectId === 'string' ? route.query.projectId : ''
+    projectId.value = rows.find(p => p.id === wanted)?.id || rows[0]?.id || ''
+  } catch (e) { if (!disposed) error.value = failure(e) }
+  finally { if (!projectId.value) loading.value = false }
+}
+async function loadRepos() {
+  const version = ++scopeVersion, project = projectId.value
+  ++viewVersion; ++actionVersion; stopPolling()
+  repos.value = []; repositoryId.value = ''; active.value = null; runs.value = []; commits.value = []
+  busy.value = false; viewing.value = false; fetchedAt.value = null; deletingId.value = ''; error.value = ''; info.value = ''
+  loading.value = !!project
+  if (!project) return
+  try {
+    const rows = await githubApi.list(project)
+    if (disposed || version !== scopeVersion || project !== projectId.value) return
+    repos.value = rows
     const requestedRun = typeof route.query.runId === 'string' ? route.query.runId : ''
-    let requestedRepository = ''
+    let requestedRepository = typeof route.query.repositoryId === 'string' ? route.query.repositoryId : ''
     if (requestedRun) {
-      const report = await gitProgressApi.get(requestedRun)
-      if (report.projectId === projectId.value && repos.value.some(r => r.id === report.repositoryLinkId))
-        requestedRepository = report.repositoryLinkId
+      try {
+        const report = await gitProgressApi.get(requestedRun)
+        if (disposed || version !== scopeVersion) return
+        if (report.projectId === project && rows.some(r => r.id === report.repositoryLinkId)) requestedRepository = report.repositoryLinkId
+      } catch { /* A deleted history link must not prevent loading repositories. */ }
     }
-    repositoryId.value = requestedRepository || repos.value[0]?.id || ''
-  } catch (e) { error.value = failure(e) }
-  finally { loading.value = false }
+    repositoryId.value = rows.find(r => r.id === requestedRepository)?.id || rows[0]?.id || ''
+  } catch (e) { if (!disposed && version === scopeVersion) error.value = failure(e) }
+  finally { if (version === scopeVersion) loading.value = false }
+}
+async function refreshCommits(reset = false) {
+  const repo = repositoryId.value, version = scopeVersion
+  if (!repo) return
+  try {
+    const rows = latestTwentyValidCommits((await githubApi.commits(repo)).items)
+    if (!sameScope(version, repo)) return
+    commits.value = rows
+    if (reset) { headSha.value = rows[0]?.sha || ''; baseSha.value = rows[1]?.sha || '' }
+    else if (!manualShaMode.value && (!rows.some(c => c.sha === baseSha.value) || !rows.some(c => c.sha === headSha.value))) {
+      manualShaMode.value = true
+      info.value = 'Đã làm mới commit. Giữ cặp đang chọn ở chế độ nhập SHA vì có mốc ngoài danh sách mới.'
+    } else info.value = 'Đã làm mới danh sách commit; báo cáo đang xem được giữ nguyên.'
+    if (rows.length < 2) info.value = 'Repository chưa có đủ hai commit để chọn. Có thể bật nhập SHA thủ công nếu cần.'
+  } catch (e) { if (sameScope(version, repo)) error.value = `Không đọc được commit GitHub. ${failure(e)} Có thể nhập SHA thủ công.` }
+}
+async function reloadCommits() {
+  if (loading.value || busy.value) return
+  const repo = repositoryId.value, version = scopeVersion
+  loading.value = true; error.value = ''; info.value = ''
+  try { await refreshCommits() } finally { if (sameScope(version, repo)) loading.value = false }
 }
 async function loadHistory() {
-  stopPolling(); runs.value = []; active.value = null; commits.value = []; baseSha.value = ''; headSha.value = ''
-  manualShaMode.value = false
-  if (!repositoryId.value) return
-  loading.value = true; error.value = ''; info.value = ''
-  try {
-    // SQL history should remain visible if GitHub API is rate-limited.
-    runs.value = await gitProgressApi.list(repositoryId.value)
-    const requestedRun = typeof route.query.runId === 'string' ? route.query.runId : ''
-    if (requestedRun) {
-      const report = await gitProgressApi.get(requestedRun)
-      if (report.projectId === projectId.value && report.repositoryLinkId === repositoryId.value) await show(requestedRun)
-      else if (runs.value[0]) await show(runs.value[0].id)
-    } else if (runs.value[0]) await show(runs.value[0].id)
-    try {
-      commits.value = latestTwentyValidCommits((await githubApi.commits(repositoryId.value)).items)
-      headSha.value = commits.value[0]?.sha || ''
-      baseSha.value = commits.value[1]?.sha || ''
-      if (commits.value.length < 2)
-        info.value = 'Repository chưa có đủ hai commit để chọn. Có thể bật nhập SHA thủ công nếu cần.'
-    } catch (_e) { info.value = 'Không đọc được commit GitHub. Có thể bật nhập SHA thủ công nếu cần.' }
-  } catch (e) { error.value = failure(e) }
-  finally { loading.value = false }
+  const version = ++scopeVersion, repo = repositoryId.value
+  ++viewVersion; ++actionVersion; stopPolling()
+  runs.value = []; active.value = null; commits.value = []; baseSha.value = ''; headSha.value = ''; manualShaMode.value = false
+  historyQuery.value = ''; fetchedAt.value = null; viewing.value = false; busy.value = false; deletingId.value = ''
+  loading.value = !!repo; error.value = ''; info.value = ''
+  if (!repo) return
+  // Loading commit choices and saved reports are independent; either can fail separately.
+  await Promise.allSettled([
+    refreshCommits(true),
+    (async () => {
+      try {
+        const rows = await gitProgressApi.list(repo)
+        if (!sameScope(version, repo)) return
+        runs.value = rows
+        const requested = typeof route.query.runId === 'string' ? route.query.runId : ''
+        const id = rows.find(row => row.id === requested)?.id || rows[0]?.id
+        if (id) await show(id)
+      } catch (e) { if (sameScope(version, repo)) error.value = failure(e) }
+    })(),
+  ])
+  if (sameScope(version, repo)) loading.value = false
 }
 async function show(id: string) {
-  stopPolling(); error.value = ''
-  try { active.value = await gitProgressApi.get(id); poll() }
-  catch (e) { error.value = failure(e) }
+  const version = scopeVersion, repo = repositoryId.value, view = ++viewVersion
+  stopPolling(); error.value = ''; active.value = null; fetchedAt.value = null; viewing.value = true
+  try {
+    const report = await gitProgressApi.get(id)
+    if (!sameScope(version, repo) || view !== viewVersion) return
+    if (report.projectId !== projectId.value || report.repositoryLinkId !== repo) throw new Error('Báo cáo không thuộc đồ án và repository đang chọn.')
+    acceptReport(report); poll()
+  } catch (e) { if (sameScope(version, repo) && view === viewVersion) error.value = failure(e) }
+  finally { if (view === viewVersion) viewing.value = false }
 }
 async function removeFailed(run: GitProgressRunListItem) {
   if (!['FAILED', 'COMPLETED'].includes(run.status) || !canRun.value || deletingId.value || busy.value) return
   if (!window.confirm('Xóa kết quả phân tích này khỏi lịch sử? Bản nộp Word và repository sẽ được giữ nguyên.')) return
-  const requestedRepository = repositoryId.value
+  const requestedRepository = repositoryId.value, version = scopeVersion
   deletingId.value = run.id; error.value = ''; info.value = ''
   try {
     await gitProgressApi.removeFailed(run.id)
-    if (repositoryId.value !== requestedRepository) return
-    runs.value = await gitProgressApi.list(requestedRepository)
+    if (!sameScope(version, requestedRepository)) return
+    const rows = await gitProgressApi.list(requestedRepository)
+    if (!sameScope(version, requestedRepository)) return
+    runs.value = rows
     if (active.value?.id === run.id) {
       stopPolling(); active.value = null
       if (runs.value[0]) await show(runs.value[0].id)
     }
     info.value = 'Đã xóa kết quả phân tích khỏi lịch sử.'
-  } catch (e) { if (repositoryId.value === requestedRepository) error.value = failure(e) }
-  finally { deletingId.value = '' }
+  } catch (e) { if (sameScope(version, requestedRepository)) error.value = failure(e) }
+  finally { if (sameScope(version, requestedRepository)) deletingId.value = '' }
 }
 async function start(force = true) {
-  if (!ready.value || busy.value) return
+  if (!ready.value || busy.value || loading.value) return
+  const repo = repositoryId.value, version = scopeVersion, action = ++actionVersion
+  const base = baseSha.value.trim(), head = headSha.value.trim(), resume = force ? undefined : active.value?.id
   busy.value = true; error.value = ''; info.value = ''
   try {
-    const created = await gitProgressApi.start(repositoryId.value, baseSha.value.trim(), headSha.value.trim(), force, force ? undefined : active.value?.id)
-    runs.value = await gitProgressApi.list(repositoryId.value)
+    const created = await gitProgressApi.start(repo, base, head, force, resume)
+    if (!sameScope(version, repo) || action !== actionVersion) return
+    const rows = await gitProgressApi.list(repo)
+    if (!sameScope(version, repo) || action !== actionVersion) return
+    runs.value = rows
     await show(created.id)
+    if (!sameScope(version, repo) || action !== actionVersion) return
     info.value = created.status === 'RUNNING' ? 'Lượt phân tích này đang chạy. Kết quả sẽ tự cập nhật.' : force ? 'Đã tạo lượt phân tích mới; backend đang lấy Git diff và gọi Ollama.' : 'Đã xếp hàng phân tích tiếp; các đoạn đã đọc được giữ lại.'
-  } catch (e) { error.value = failure(e) }
-  finally { busy.value = false }
+  } catch (e) { if (sameScope(version, repo) && action === actionVersion) error.value = failure(e) }
+  finally { if (action === actionVersion) busy.value = false }
 }
 watch(projectId, () => { void loadRepos() })
-watch(repositoryId, () => { void loadHistory() })
-onMounted(() => { void loadProjects() })
-onUnmounted(stopPolling)
+watch(repositoryId, value => { if (value) void loadHistory() })
+watch(() => [route.query.projectId, route.query.repositoryId, route.query.runId], () => {
+  const wantedProject = String(route.query.projectId || ''), wantedRepo = String(route.query.repositoryId || ''), wantedRun = String(route.query.runId || '')
+  if (wantedProject && wantedProject !== projectId.value && projects.value.some(p => p.id === wantedProject)) { projectId.value = wantedProject; return }
+  if (wantedRepo && wantedRepo !== repositoryId.value && repos.value.some(r => r.id === wantedRepo)) { repositoryId.value = wantedRepo; return }
+  if (wantedRun && wantedRun !== active.value?.id && runs.value.some(r => r.id === wantedRun)) void show(wantedRun)
+})
+onMounted(() => { void loadProjects(); clockTimer = setInterval(() => { clock.value = Date.now() }, 1000) })
+onUnmounted(() => { disposed = true; ++scopeVersion; ++viewVersion; stopPolling(); if (clockTimer) clearInterval(clockTimer) })
 
 const { listQuery, canSearch, filterList, matches: listMatches } = useListSearch(true)
 </script>
@@ -358,7 +443,7 @@ const { listQuery, canSearch, filterList, matches: listMatches } = useListSearch
 <template>
   <section class="git-progress-v11">
     <header>
-      <small>GitHub · v0.11 · Git Progress Analysis</small>
+      <small class="gp-eyebrow">GITHUB VÀ BÁO CÁO</small>
       <h2>Phân tích tiến độ giữa hai commit</h2>
       <p>AI nhóm các thay đổi ở nhiều file thành từng chức năng sinh viên đã thực hiện, giải thích cách triển khai và dẫn dòng Git để giảng viên đối chiếu.</p>
       <RouterLink :to="{ path: '/ai-analysis', query: { projectId, repositoryId, runId: active?.id, tab: 'analysis' } }">Quay lại Phân tích AI</RouterLink>
@@ -366,12 +451,13 @@ const { listQuery, canSearch, filterList, matches: listMatches } = useListSearch
     <p v-if="error" class="alert err" role="alert">{{ error }}</p>
     <p v-if="info" class="alert" role="status">{{ info }}</p>
     <div class="gp-controls panel">
-      <label class="gp-project">Project
+      <h3 class="gp-form-title">Chọn phạm vi phân tích</h3>
+      <label class="gp-project">Đồ án
         <select aria-label="Project" v-model="projectId" :disabled="loading">
           <option v-for="p in projects" :key="p.id" :value="p.id">{{ p.topicTitle || 'Đồ án chưa đặt tên' }} · {{ p.studentName || 'Chưa có tên sinh viên' }}</option>
         </select>
       </label>
-      <label class="gp-repository">Repository
+      <label class="gp-repository">Repository GitHub
         <select aria-label="Repository" v-model="repositoryId" :disabled="loading">
           <option v-for="r in repos" :key="r.id" :value="r.id">{{ r.repositoryUrl }}</option>
         </select>
@@ -387,6 +473,7 @@ const { listQuery, canSearch, filterList, matches: listMatches } = useListSearch
           <option value="" disabled>Chọn commit cũ</option>
           <option v-for="c in commits" :key="c.sha" :value="c.sha">{{ formatCommitChoice(c) }}</option>
         </select>
+        <small v-if="!manualShaMode && baseSha" class="commit-meta">{{ commitMeta(baseSha) }}</small>
       </label>
       <label class="gp-head">Commit mới (Head)
         <input v-if="manualShaMode" v-model.trim="headSha" placeholder="SHA đủ 40 ký tự" autocomplete="off"
@@ -395,12 +482,14 @@ const { listQuery, canSearch, filterList, matches: listMatches } = useListSearch
           <option value="" disabled>Chọn commit mới</option>
           <option v-for="c in commits" :key="c.sha" :value="c.sha">{{ formatCommitChoice(c) }}</option>
         </select>
+        <small v-if="!manualShaMode && headSha" class="commit-meta">{{ commitMeta(headSha) }}</small>
       </label>
+      <p v-if="shaOkay(baseSha) && shaOkay(headSha)" class="gp-selected-pair">Cặp đang chọn: <strong>{{ baseSha.slice(0, 8) }} → {{ headSha.slice(0, 8) }}</strong><span>Chỉ dùng khi bấm Phân tích mới</span></p>
       <p v-if="!manualShaMode && commits.length > 0 && !commitOrderOkay" class="gp-selection-error">
         Commit cũ phải nằm trước commit mới trong danh sách GitHub.
       </p>
-      <button class="gp-analyze" :disabled="!ready || busy || loading" @click="start(true)">{{ busy ? 'Đang gửi...' : 'Phân tích tiến độ' }}</button>
-      <button class="secondary gp-refresh" :disabled="loading || !repositoryId" @click="loadHistory">Làm mới</button>
+      <button class="gp-analyze" :disabled="!ready || busy || loading" @click="start(true)">{{ busy ? 'Đang gửi…' : 'Phân tích mới' }}</button>
+      <button class="secondary gp-refresh" :disabled="loading || busy || !repositoryId" @click="reloadCommits">Làm mới commit</button>
       <GitProgressSchedules v-if="canRun && projectId" :key="projectId" :project-id="projectId"
         :repository-id="repositoryId" :reports="runs" @reports-changed="refreshScheduledHistory" />
     </div>
@@ -410,35 +499,43 @@ const { listQuery, canSearch, filterList, matches: listMatches } = useListSearch
 
     <div v-if="repositoryId" class="gp-columns">
       <section class="panel history">
-        <h3>Lịch sử báo cáo đã lưu</h3>
+        <h3>Báo cáo đã lưu <span class="gp-count" aria-label="Số báo cáo">{{ runs.length }}</span></h3>
         <p v-if="!runs.length">Chưa có báo cáo.</p>
-        <p class="hint">Mỗi cặp commit chỉ hiển thị bản được lưu mới nhất, kể cả khi khác phiên bản AI.</p>
-        <ListSearch v-if="canSearch" v-model="listQuery" :items="[...runs, ...files, ...workItems.map(row => row.item), ...reviewItems]" label="Tìm kiếm lịch sử và nội dung Git" /><div v-for="run in filterList(runs)" :key="run.id" class="history-row">
-          <button class="history-item" :class="{ active: active?.id === run.id }" @click="show(run.id)">
-            <b>{{ run.baseSha.slice(0, 9) }} → {{ run.headSha.slice(0, 9) }}</b>
-            <small>{{ run.status === 'COMPLETED' && run.partialCoverage ? run.diffReadComplete && ['error', 'grouping-incomplete'].includes(run.groupingStatus ?? '') ? 'Đã đọc Git · Chưa gom xong chức năng' : 'Phân tích chưa đầy đủ' : run.status === 'COMPLETED' && (run.filteredLines ?? 0) > 0 ? COMPLETE_FILTERED_SCOPE_MESSAGE : run.status }} · {{ fmt(run.createdAt) }}</small>
+        <p class="hint history-intro">Bản mới nhất của mỗi cặp commit.</p>
+        <label class="gp-history-search">Tìm cặp commit
+          <span class="history-search-field">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 4 4" /></svg>
+            <input v-model="historyQuery" type="search" placeholder="Nhập SHA cũ hoặc mới…" />
+          </span>
+        </label>
+        <p v-if="historyQuery && !historyRuns.length" class="hint">Không có cặp commit phù hợp.</p>
+        <div v-for="run in historyRuns" :key="run.id" class="history-row">
+          <button type="button" class="history-item" :class="{ active: active?.id === run.id }" :aria-pressed="active?.id === run.id" @click="show(run.id)">
+            <span class="history-pair"><code>{{ run.baseSha.slice(0, 8) }}</code><span class="history-arrow" aria-hidden="true">→</span><code>{{ run.headSha.slice(0, 8) }}</code></span>
+            <span class="history-state" :class="[run.status.toLowerCase(), { incomplete: run.partialCoverage }]">{{ runLabel(run) }}</span>
+            <span class="history-item-footer"><time :datetime="run.createdAt">{{ historyTime(run.createdAt) }}</time><span v-if="active?.id === run.id" class="history-selected">✓ Đang xem</span></span>
           </button>
           <button v-if="['FAILED', 'COMPLETED'].includes(run.status) && canRun" class="remove-failed" :disabled="!!deletingId || busy || loading" @click="removeFailed(run)">
-            {{ deletingId === run.id ? 'Đang xóa…' : 'Xóa kết quả' }}
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7m4-7v7" /></svg>{{ deletingId === run.id ? 'Đang xóa…' : 'Xóa kết quả' }}
           </button>
         </div>
       </section>
       <section class="panel results">
         <template v-if="active">
-          <h3>Báo cáo · {{ active.baseSha.slice(0, 8) }} → {{ active.headSha.slice(0, 8) }}</h3>
-          <p>Trạng thái: <strong>{{ active.status === 'COMPLETED' && aiIncomplete ? groupingOnlyIncomplete ? 'Đã đọc Git · Chưa gom xong chức năng' : 'Phân tích chưa đầy đủ' : completeFilteredScope ? COMPLETE_FILTERED_SCOPE_MESSAGE : active.status }}</strong> · {{ fmt(active.completedAt) }}</p>
-          <p v-if="['PENDING', 'RUNNING'].includes(active.status)">Backend đang xử lý. Kết quả sẽ tự cập nhật.</p>
-          <p v-if="active.status === 'RUNNING' && aiDiagnostics?.plannedBatches" role="status">Đã đọc {{ aiDiagnostics.completedBatches }}/{{ aiDiagnostics.plannedBatches }} đoạn diff. Tiến trình được lưu sau mỗi đoạn.</p>
-          <div v-if="aiDiagnostics && ['RUNNING', 'COMPLETED'].includes(active.status)" class="gp-analysis-stages" role="status">
-            <p><b>Đọc Git:</b> {{ diffReadComplete ? 'Đã hoàn tất phần diff được phép đọc' : 'Đang xử lý hoặc còn thiếu dữ liệu' }} · {{ aiDiagnostics.completedBatches ?? 0 }}/{{ aiDiagnostics.plannedBatches ?? 0 }} lượt.</p>
-            <p><b>Gom chức năng:</b> {{ aiDiagnostics.grouping?.stage === 'complete' || aiDiagnostics.featureReportStatus === 'accepted' ? 'Đã hoàn tất' : groupingOnlyIncomplete || aiDiagnostics.grouping?.stage === 'incomplete' ? 'Chưa hoàn tất' : active.status === 'RUNNING' && aiDiagnostics.grouping ? 'Đang xử lý' : 'Chưa có kết quả hoàn tất' }}.</p>
-            <p v-if="aiDiagnostics.grouping" class="hint">Cụm đã đạt: {{ aiDiagnostics.grouping.localCompleted }}/{{ aiDiagnostics.grouping.localTotal }} · Ghép nhóm sơ bộ: {{ aiDiagnostics.grouping.mergeCompleted }}/{{ aiDiagnostics.grouping.mergeTotal }}. Tiến trình được lưu sau mỗi cụm đạt kiểm tra.</p>
-            <p v-if="groupingFailureMessage" class="hint">Lý do chưa gom xong: {{ groupingFailureMessage }}</p>
-            <p v-if="aiDiagnostics.groupingVersion" class="hint">Phiên bản gom chức năng: {{ aiDiagnostics.groupingVersion }}</p>
+          <div class="gp-result-heading">
+            <div><small class="gp-eyebrow">BÁO CÁO ĐANG XEM</small><h3>{{ active.baseSha.slice(0, 8) }} → {{ active.headSha.slice(0, 8) }}</h3>
+              <p class="hint">{{ active.completedAt ? 'Hoàn tất lúc' : 'Tạo lúc' }} {{ fmt(active.completedAt || active.createdAt) }} · Giờ Việt Nam</p>
+            </div>
+            <span class="gp-status" :class="{ warning: aiIncomplete || active.status === 'FAILED', running: ['PENDING','RUNNING'].includes(active.status) }">{{ runLabel(active, aiIncomplete) }}</span>
+            <button v-if="active.status === 'COMPLETED'" class="gp-download secondary" @click="downloadReport">Tải JSON</button>
           </div>
-          <p v-if="active.status === 'FAILED'" class="alert err">{{ active.errorMessage }}</p>
+          <p v-if="viewedDifferentPair" class="gp-pair-notice">Báo cáo này khác cặp đang chọn ở trên. Chọn trong lịch sử để xem; bấm Phân tích mới để xử lý cặp đang chọn.</p>
+          <GitProgressStages :report="active" />
+          <p v-if="elapsed" class="hint" role="status">Đã chờ {{ elapsed }} · Kết quả tự cập nhật mỗi 4 giây.</p>
+          <p v-if="fetchedAt" class="hint gp-fetch-time">Dữ liệu tải lúc {{ fmt(fetchedAt) }}</p>
+          <p v-if="groupingFailureMessage" class="hint">Lý do chưa gom xong: {{ groupingFailureMessage }}</p>
+          <p v-if="active.status === 'FAILED'" class="alert err" role="alert">{{ active.errorMessage }}</p>
           <template v-if="active.status === 'COMPLETED'">
-            <button class="secondary" @click="downloadReport">Tải kết quả JSON</button>
             <p v-if="aiUnavailable" class="alert" role="status">
               {{ aiDiagnosticSummary }} <span v-if="!groupingOnlyIncomplete">Báo cáo Git hoàn tất, phần AI chưa hoàn tất.</span>
             </p>
@@ -452,15 +549,19 @@ const { listQuery, canSearch, filterList, matches: listMatches } = useListSearch
               <div><b>-{{ active.deletions }}</b><small>Dòng xóa</small></div>
             </div>
             <p v-if="aiIncomplete && !groupingOnlyIncomplete" class="alert err" role="alert">{{ INCOMPLETE_GIT_MESSAGE }}</p>
-            <p v-if="completeFilteredScope" class="hint" role="status">{{ COMPLETE_FILTERED_SCOPE_MESSAGE, safeDiffReadComplete }}. Đã lọc {{ aiDiagnostics?.skippedLines }} dòng vì an toàn hoặc độ dài; các dòng này không được gửi AI hoặc dùng làm bằng chứng.</p>
-            <p>{{ active.summary }}</p>
+            <p v-if="completeFilteredScope" class="hint" role="status">{{ COMPLETE_FILTERED_SCOPE_MESSAGE }}. Đã lọc {{ aiDiagnostics?.skippedLines }} dòng vì an toàn hoặc độ dài; các dòng này không được gửi AI hoặc dùng làm bằng chứng.</p>
+            <p class="gp-scope-summary">{{ files.length }}/{{ active.totalFiles }} file sau lọc · {{ workItems.length }} nhóm công việc đang hiển thị<span v-if="(aiDiagnostics?.eligibleFiles ?? 0) > 0"> · AI đã đọc {{ aiDiagnostics?.fullyAnalyzedFiles ?? 0 }}/{{ aiDiagnostics?.eligibleFiles }} file</span><span v-if="(aiDiagnostics?.plannedBatches ?? 0) > 0"> · {{ aiDiagnostics?.completedBatches ?? 0 }}/{{ aiDiagnostics?.plannedBatches }} lượt</span></p>
+            <p v-if="compareLink()"><a :href="compareLink()" target="_blank" rel="noopener noreferrer">Xem đối chiếu gốc trên GitHub ↗</a></p>
+            <details class="gp-ai-diagnostics">
+              <summary>Phạm vi đọc và kiểm tra AI</summary>
+              <p class="hint">Số nhóm đang hiển thị: <strong>{{ workItems.length }}</strong>. Số liệu chẩn đoán và tóm tắt gốc bên dưới được giữ từ lúc tạo báo cáo.</p>
+            <details class="gp-original-summary"><summary>Tóm tắt gốc đã lưu</summary><p>{{ active.summary }}</p></details>
             <p class="hint">AI {{ active.modelName.split('|run:')[0] }}
               <span v-if="!aiUnavailable || diffReadComplete">· đã gửi đoạn diff của {{ active.sentFiles }} file.</span>
               <span v-else>· chưa hoàn tất lượt phân tích.</span>
               <span v-if="groupingOnlyIncomplete"> Đọc diff đã xong; còn bước gom chức năng.</span>
               <span v-else-if="active.partialCoverage">Phạm vi phân tích chưa đầy đủ; xem chi tiết bên dưới.</span>
             </p>
-            <p v-if="compareLink()"><a :href="compareLink()" target="_blank" rel="noopener noreferrer">Xem đối chiếu gốc trên GitHub</a></p>
             <p v-if="aiDiagnostics?.contextStatus" class="hint">
               <template v-if="aiDiagnostics.contextExcerpts">
                 Đã lấy được {{ aiDiagnostics.contextExcerpts }} đoạn code ngữ cảnh của {{ aiDiagnostics.contextFiles }} file
@@ -469,8 +570,7 @@ const { listQuery, canSearch, filterList, matches: listMatches } = useListSearch
               </template>
               <template v-else>Không lấy được code ngữ cảnh phù hợp; kết quả chỉ dựa trên diff.</template>
             </p>
-            <details class="gp-ai-diagnostics">
-              <summary>Chi tiết kiểm tra AI {{ aiUnavailable ? '(chưa hoàn tất)' : aiDiagnostics ? `(${aiDiagnostics.verified}/${aiDiagnostics.parsedCandidates} nhận xét hợp lệ)` : '(báo cáo cũ)' }}</summary>
+
               <p>{{ aiDiagnosticSummary }}</p>
               <template v-if="aiDiagnostics">
                 <p v-if="aiDiagnostics.coverageStatus && aiDiagnostics.coverageStatus !== 'unknown'" class="hint">
@@ -493,7 +593,7 @@ const { listQuery, canSearch, filterList, matches: listMatches } = useListSearch
                 <div v-if="!aiUnavailable" class="gp-diag-metrics">
                   <span>Diff đã đọc: <b>{{ aiDiagnostics.sentFiles }} file</b></span>
                   <span>Dòng bằng chứng dùng để nhóm chức năng: <b>{{ aiDiagnostics.featureEvidenceLines ?? 0 }}</b></span>
-                  <span>Chức năng được xác minh trích dẫn: <b>{{ aiDiagnostics.featureReportAccepted ?? 0 }}</b></span>
+                  <span>Nhóm công việc đang hiển thị: <b>{{ workItems.length }}</b></span>
                 </div>
                 <p v-if="aiDiagnostics.modelItems > aiDiagnostics.parsedCandidates" class="hint">
                   {{ aiDiagnostics.modelItems - aiDiagnostics.parsedCandidates }} item thiếu cấu trúc tối thiểu.
@@ -541,12 +641,15 @@ const { listQuery, canSearch, filterList, matches: listMatches } = useListSearch
               Chưa tạo được báo cáo chức năng AI đủ căn cứ. Các nhóm dự phòng dưới đây chỉ mô tả thay đổi thấy trong Git diff.
             </p>
             <p v-if="!workItems.length">Không có nhóm chức năng đủ bằng chứng trong phạm vi diff đã chọn; điều này không chứng minh sinh viên chưa làm việc.</p>
+            <ListSearch v-if="canSearch" v-model="listQuery" :items="[...files, ...workItems.map(row => row.item), ...reviewItems]" label="Tìm nội dung báo cáo Git" />
             <GitProgressVerificationFilter v-model="verificationFilter" :counts="verificationTotals" />
             <p v-if="!evidenceGroups.length && !filteredReviews.length">Không có nhóm ở mức xác minh đã chọn.</p>
             <section v-for="group in evidenceGroups" :key="group.area" class="evidence-group">
               <h5 v-if="!hasAiFeatureReport">{{ group.area }} · {{ group.items.length }} {{ groupedFeatureCount ? 'nhóm công việc' : 'nhận xét' }}</h5>
               <article v-for="(row, i) in group.items" :key="row.item.featureId || row.item.factId || i" class="evidence feature-report-card">
-                <b v-if="row.item.title" class="feature-report-title">{{ row.item.title }}</b>
+                <details class="gp-feature-disclosure">
+                <summary><span class="feature-report-title">{{ row.item.title || row.item.description }}</span><span class="gp-verification-badge" :class="verificationOf(row.item).level">{{ verificationOf(row.item).label }}</span><span class="gp-evidence-toggle">Xem bằng chứng Git</span></summary>
+                <div class="gp-feature-body">
                 <p v-if="hasAiFeatureReport"><strong>Sinh viên đã làm gì?</strong> {{ row.item.description }}</p>
                 <p v-else>{{ row.item.description }}</p>
                 <div v-if="hasAiFeatureReport && row.item.components?.length" class="feature-components">
@@ -590,6 +693,7 @@ const { listQuery, canSearch, filterList, matches: listMatches } = useListSearch
                   <strong>Ý nghĩa do AI diễn giải (tham khảo)</strong>
                   <p>{{ row.explanation }}</p>
                 </div>
+                </div></details>
               </article>
             </section>
             <section v-if="filteredReviews.length" class="verification-review-section">
@@ -634,7 +738,7 @@ const { listQuery, canSearch, filterList, matches: listMatches } = useListSearch
             </details>
           </template>
         </template>
-        <p v-else>Chọn một báo cáo trong lịch sử hoặc tạo mới.</p>
+        <p v-else class="gp-empty">{{ loading || viewing ? 'Đang tải dữ liệu…' : 'Chọn báo cáo đã lưu hoặc bấm Phân tích mới để bắt đầu.' }}</p>
       </section>
     </div>
   </section>
@@ -702,3 +806,5 @@ button.secondary { background: #475569; }
 .file-line small { color: var(--text-muted,#64748b); }
 .err { color: #b91c1c; }
 </style>
+
+<style scoped src="../styles/gitProgressWorkspace.css"></style>

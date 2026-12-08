@@ -106,9 +106,9 @@ export const modules: ModuleSpec[] = [
   {
     "id": "proposals",
     "path": "/topic-proposals",
-    "group": "Đề tài",
-    "title": "Đề xuất cũ",
-    "description": "Chỉ xem dữ liệu cũ. Đề xuất mới thực hiện trong Đăng ký đề tài & giảng viên hướng dẫn",
+    "group": "Lưu trữ",
+    "title": "Lịch sử đề xuất",
+    "description": "Tra cứu các đề xuất đã lưu, chỉ xem và giữ nguyên trạng thái gốc",
     "roles": [
       "Admin"
     ],
@@ -122,12 +122,10 @@ export const modules: ModuleSpec[] = [
       "Đề tài",
       "Người đề xuất",
       "Trạng thái",
-      "Phê duyệt"
+      "Thao tác"
     ],
     "endpoints": [
-      "GET /topic-proposals",
-      "POST /topic-proposals",
-      "POST /topic-proposals/{id}/approve"
+      "GET /v08/proposal-archive"
     ]
   },
   {

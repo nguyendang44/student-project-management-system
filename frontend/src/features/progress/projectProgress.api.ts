@@ -15,7 +15,8 @@ export type MilestoneForm = { title: string; description: string; startAt?: stri
 export type ProgressHistory = {
   progress: { id: string; percentComplete: number; workDone: string; note: string | null; createdAt: string }[]
   submissions: { id: string; resultSummary: string; documentReference: string | null; submittedAt: string }[]
-  reviews: { id: string; feedback: string | null; isApproved: boolean; createdAt: string }[]
+  reviews: { id: string; submissionId?: string | null; lecturerName?: string | null; lecturerUserId?: string; feedback: string | null; isApproved: boolean; createdAt: string }[]
+  criterionEvidence?: { criterionId:string; title:string; outcome:string; source:string|null; actorName:string|null; recordedAt:string|null; note:string|null }[]
 }
 export const projectProgressApi = {
   projects: () => request<ProjectV07[]>('/v07/projects'),
@@ -37,8 +38,8 @@ export const projectProgressApi = {
     request(`/v07/milestones/${id}/proposal-review`, {method:'POST',body:JSON.stringify({isConfirmed,feedback})}),
   progress: (id: string, percentComplete: number, workDone: string, note: string) =>
     request(`/v07/milestones/${id}/progress`,{method:'POST',body:JSON.stringify({percentComplete,workDone,note})}),
-  submit: (id: string, resultSummary: string, documentReference: string) =>
-    request(`/v07/milestones/${id}/submit`,{method:'POST',body:JSON.stringify({resultSummary,documentReference})}),
-  review: (id: string, isApproved: boolean, feedback: string) =>
-    request(`/v07/milestones/${id}/review`,{method:'POST',body:JSON.stringify({isApproved,feedback})})
+  submit: (id: string, resultSummary: string, documentReference: string, requestId?: string) =>
+    request(`/v07/milestones/${id}/submit`,{method:'POST',body:JSON.stringify({resultSummary,documentReference,requestId})}),
+  review: (id: string, isApproved: boolean, feedback: string, submissionId?: string, requestId?: string) =>
+    request(`/v07/milestones/${id}/review`,{method:'POST',body:JSON.stringify({isApproved,feedback,submissionId,requestId})})
 }

@@ -6,6 +6,7 @@ import { capacityLabel, capacityPercent, capacityState } from '../features/capac
 import type { LecturerCapacityV06 } from '../features/supervision/supervision.api'
 import { HttpError } from '../api/client'
 import LecturerDirectoryView from './LecturerDirectoryView.vue'
+import LecturerCapacityStudents from '../components/LecturerCapacityStudents.vue'
 const auth=useAuthStore()
 const own=ref<LecturerCapacityV06|null>(null), draft=ref<number|string>(0), loading=ref(true), saving=ref(false)
 const loadError=ref(''), error=ref(''), success=ref('')
@@ -76,6 +77,7 @@ onUnmounted(()=>{disposed=true;sequence++})
         </article>
       </div>
     </template>
+    <LecturerCapacityStudents />
   </section>
 </template>
 <style scoped>

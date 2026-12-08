@@ -2,10 +2,10 @@
 import ListSearch from './ListSearch.vue'
 import { useListSearch } from '../composables/useListSearch'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { milestoneCriteriaApi, type MilestoneCriterion, type CriterionPlanDraft, type CriterionWrite } from '../features/progress/milestoneCriteria.api'
+import { criterionCommentsApi, type CriterionComment, milestoneCriteriaApi, type MilestoneCriterion, type CriterionPlanDraft, type CriterionWrite } from '../features/progress/milestoneCriteria.api'
 
 const props = defineProps<{ milestoneId: string; canPlan: boolean; canCheck: boolean; canReview: boolean }>()
-const emit = defineEmits<{ changed: [] }>()
+const emit = defineEmits<{ changed: []; busy: [boolean]; dirty: [boolean] }>()
 const details = ref<Awaited<ReturnType<typeof milestoneCriteriaApi.details>> | null>(null)
 const points = computed(() => details.value?.criteria.reduce((sum, criterion) => sum + criterion.points, 0) ?? 0)
 const form = ref({ title: '', acceptanceCriteria: '', points: 10 })
@@ -29,7 +29,7 @@ let polling = false
 const checkState = computed(() => details.value?.check?.state ?? 'idle')
 const checking = computed(() => checkState.value === 'queued' || checkState.value === 'running')
 const checkLabel = computed(() => ({ idle: 'Chưa kiểm tra', queued: 'Chờ kiểm tra', running: 'Đang kiểm tra lại',
-  completed: 'Hoàn thành kiểm tra', failed: 'Kiểm tra chưa thành công', cancelled: 'Đã dừng kiểm tra' }[checkState.value]))
+  completed: 'Đã hoàn tất lượt kiểm tra', failed: 'Kiểm tra chưa thành công', cancelled: 'Đã dừng kiểm tra' }[checkState.value]))
 const checkTime = computed(() => {
   const value = details.value?.check?.completedAt ?? details.value?.check?.startedAt ?? details.value?.check?.requestedAt
   return value ? new Date(value).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' }) : ''
@@ -190,6 +190,32 @@ async function review(criterion: MilestoneCriterion, isMet: boolean, proposalId:
       : errorText(e) }
   } finally { pending.value = '' }
 }
+const comments = ref<CriterionComment[]>([]), commentsError = ref('')
+const requests: Record<string,{ id:string; text:string }> = {}
+const workFilter = ref('all')
+const filteredCriteria = computed(() => filterList(details.value?.criteria ?? []).filter(c => workFilter.value === 'all' || (workFilter.value === 'confirmed' ? latest(c,'REVIEW')?.outcome === 'full' : c.effectiveOutcome !== 'full')))
+const resultCounts = computed(() => ({ full:details.value?.criteria.filter(c=>c.effectiveOutcome === 'full').length ?? 0, partial:details.value?.criteria.filter(c=>c.effectiveOutcome === 'partial').length ?? 0, missing:details.value?.criteria.filter(c=>c.effectiveOutcome === 'missing').length ?? 0 }))
+const recent = computed(() => [...comments.value.map(c=>({id:c.id,date:c.createdAt,text:`${c.actorName}: ${c.text}`})), ...(details.value?.criteria.flatMap(c=>c.history.map(h=>({id:h.id,date:h.createdAt,text:`${h.source === 'AI' ? 'AI đối chiếu' : 'Giảng viên xác nhận'}: ${c.title}`}))) ?? [])].sort((a,b)=>Date.parse(b.date)-Date.parse(a.date)).slice(0,4))
+async function loadComments() {
+  try { const data=await criterionCommentsApi.list(props.milestoneId,lifetime.signal); if (!lifetime.signal.aborted) { comments.value=data.items;commentsError.value='' } }
+  catch(e) { if (!lifetime.signal.aborted) commentsError.value=errorText(e) }
+}
+async function saveComment(criterion: MilestoneCriterion) {
+  const text=(notes.value[criterion.id] ?? '').trim()
+  if (!props.canReview || pending.value || !text || text.length > 1000) return
+  if (requests[criterion.id]?.text !== text) requests[criterion.id]={id:crypto.randomUUID(),text}
+  pending.value='comment-'+criterion.id
+  try {
+    const saved=await criterionCommentsApi.save(props.milestoneId,criterion.id,text,requests[criterion.id]!.id)
+    if (lifetime.signal.aborted) return
+    if (saved.criterionId !== criterion.id) throw new Error('Nhận xét không thuộc đầu việc đang xem.')
+    comments.value=[saved,...comments.value.filter(c=>c.id!==saved.id)];delete notes.value[criterion.id];delete requests[criterion.id]
+    reviewFeedback.value[criterion.id]={type:'success',message:'Đã lưu nhận xét. Điểm đầu việc được giữ nguyên.'}
+  } catch(e) { if (!lifetime.signal.aborted) reviewFeedback.value[criterion.id]={type:'error',message:errorText(e)} }
+  finally {pending.value=''}
+}
+watch(pending,value=>emit('busy',!!value),{flush:'sync'})
+watch(() => Object.values(notes.value).some(n=>!!n?.trim()) || formOpen.value || !!editingId.value || !!editingDeadlineId.value || !!planDraft.value.length, value=>emit('dirty',value))
 const latest = (criterion: MilestoneCriterion, source: 'AI' | 'REVIEW') =>
   (source === 'AI'
     ? criterion.history.find(assessment => assessment.source === source && assessment.isCurrent !== false && assessment.outcome === 'full')
@@ -203,6 +229,7 @@ const outcome = (source: 'AI' | 'REVIEW', value: string) => source === 'REVIEW'
 onMounted(async () => {
   try {
     await reload()
+    void loadComments()
     refreshTimer = setInterval(() => {
       if (pending.value || polling || (!checking.value && Date.now() - lastRefresh < 15000)) return
       polling = true
@@ -214,23 +241,20 @@ onMounted(async () => {
   }
   catch (e) { if (!lifetime.signal.aborted) error.value = errorText(e) }
 })
-onUnmounted(() => { lifetime.abort(); if (refreshTimer) clearInterval(refreshTimer) })
+onUnmounted(() => { emit('busy',false);emit('dirty',false);lifetime.abort(); if (refreshTimer) clearInterval(refreshTimer) })
 
 const { listQuery, canSearch, filterList } = useListSearch(true)
 </script>
 
 <template>
   <section class="criteria-panel" aria-label="Đầu việc và bằng chứng">
-    <h4>Đầu việc và bằng chứng</h4>
+    <div class="ph-heading"><h4>Đầu việc và bằng chứng <span class="ph-count">{{ details?.criteria.length ?? 0 }}</span></h4><button type="button" :disabled="!!pending || checking" @click="reload(); loadComments()">Làm mới</button></div>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-if="info" role="status">{{ info }}</p>
     <template v-if="details">
-      <p>Tổng trọng số <strong>{{ points }}</strong></p>
-      <p v-if="points">Tiến độ = trọng số đầu việc đã đạt / {{ points }} × 100%.</p>
-      <p>Tiến độ được tính <strong>{{ details.confirmedPercent }}%</strong></p>
-      <p v-if="details.proposedPercent != null">Bằng chứng AI tích lũy <strong>{{ details.proposedPercent }}%</strong></p>
-      <p v-if="details.criteria.length">Khi bấm Kiểm tra lại tiến độ, AI chỉ đối chiếu đầu việc của Milestone đang mở với bằng chứng trong các báo cáo Git hoàn tất của dự án. Lượt này không chấm lại các Milestone khác. Mục một phần hoặc thiếu bằng chứng nhận 0 điểm. Quyết định giảng viên được ưu tiên; khi giảng viên sửa, sinh viên nhận thông báo.</p>
-      <p v-if="!details.criteria.length">Chưa có đầu việc để tính tiến độ cho mốc này.</p>
+      <div class="ph-work-layout"><div class="ph-work-main">
+      <details class="ph-guidance"><summary>Cách tính tiến độ và phạm vi kiểm tra</summary><p v-if="points">Tiến độ = trọng số đầu việc đã đạt / {{ points }} × 100%.</p><p>AI đối chiếu đầu việc của Milestone đang mở với bằng chứng trong các báo cáo Git hoàn tất. Mục một phần hoặc thiếu bằng chứng nhận 0 điểm. Quyết định giảng viên được ưu tiên; khi giảng viên sửa, sinh viên nhận thông báo.</p></details>
+      <p v-if="!details.criteria.length" class="ph-empty">Chưa có đầu việc để tính tiến độ cho mốc này.</p>
       <button v-if="canPlan && details.criteria.length < 20" type="button" :disabled="!!pending" @click="generatePlan">
         {{ pending === 'plan-ai' ? 'AI đang đề xuất đầu việc…' : 'AI tạo đầu việc từ dự án và Milestone' }}
       </button>
@@ -268,19 +292,21 @@ const { listQuery, canSearch, filterList } = useListSearch(true)
           <strong>{{ pending === 'recheck' ? 'Đang gửi yêu cầu kiểm tra…' : checkLabel }}</strong>
           <span v-if="checkTime && pending !== 'recheck'"> · {{ checkTime }}</span>
         </p>
-        <p>{{ details.check?.message ?? 'Bấm kiểm tra lại để AI đối chiếu các đầu việc.' }}</p>
+        <p>{{ checkState === 'completed' ? `Kết quả hiện tại: ${resultCounts.full} đạt · ${resultCounts.partial} một phần · ${resultCounts.missing} chưa đủ bằng chứng. Hoàn tất kiểm tra không đồng nghĩa hoàn thành Milestone.` : details.check?.message ?? 'Bấm kiểm tra lại để AI đối chiếu các đầu việc.' }}</p>
       </div>
-      <p v-if="details.criteria.length">Phạm vi kiểm tra: <strong>{{ criteriaToCheck.length }}</strong> đầu việc của Milestone này.
+      <p v-if="details.criteria.length" class="ph-hint">Phạm vi kiểm tra: <strong>{{ criteriaToCheck.length }}</strong> đầu việc của Milestone này.
         Bỏ qua <strong>{{ teacherConfirmedCount }}</strong> đầu việc GV đã xác nhận hoàn thành.</p>
       <div v-if="canCheck && details.criteria.length" class="criteria-actions">
         <button type="button" :disabled="!!pending || checking || !criteriaToCheck.length" @click="recheck">
           {{ !criteriaToCheck.length ? 'GV đã xác nhận toàn bộ đầu việc' : pending === 'recheck' ? 'Đang gửi yêu cầu…' : checkState === 'running' ? 'Đang kiểm tra lại…' : checkState === 'queued' ? 'Đang chờ kiểm tra…' : 'Kiểm tra lại tiến độ' }}
         </button>
       </div>
-      <ListSearch v-if="canSearch" v-model="listQuery" :items="details.criteria" label="Tìm kiếm đầu việc" /><article v-for="criterion in filterList(details.criteria)" :key="criterion.id" class="criterion">
-        <h5>{{ criterion.title }} · Trọng số {{ criterion.points }}</h5>
+      <div class="ph-task-filters" role="group" aria-label="Lọc đầu việc"><button :aria-pressed="workFilter === 'all'" @click="workFilter='all'">Tất cả {{ details.criteria.length }}</button><button :aria-pressed="workFilter === 'needs'" @click="workFilter='needs'">Cần bổ sung {{ resultCounts.partial + resultCounts.missing }}</button><button :aria-pressed="workFilter === 'confirmed'" @click="workFilter='confirmed'">GV đã xác nhận {{ teacherConfirmedCount }}</button></div>
+      <ListSearch v-if="canSearch" v-model="listQuery" :items="details.criteria" label="Tìm kiếm đầu việc" /><details v-for="criterion in filteredCriteria" :key="criterion.id" class="criterion ph-task" :open="editingId === criterion.id || editingDeadlineId === criterion.id || !!reviewFeedback[criterion.id] || undefined">
+        <summary><strong>{{ criterion.title }}</strong><small>Trọng số {{ criterion.points }}</small><span class="ph-badge" :class="latest(criterion,'REVIEW')?.outcome === 'full' || criterion.effectiveOutcome === 'full' ? 'APPROVED' : criterion.effectiveOutcome === 'partial' ? 'warning' : 'danger'">{{ latest(criterion,'REVIEW')?.outcome === 'full' ? 'GV đã xác nhận' : latest(criterion,'REVIEW') ? 'GV yêu cầu bổ sung' : latest(criterion,'AI') ? outcome('AI',latest(criterion,'AI')!.outcome) : 'Chưa đối chiếu' }}</span></summary><div class="ph-task-body">
         <p>Chiếm {{ criterion.percentOfMilestone }}% Milestone</p>
         <p>{{ criterion.acceptanceCriteria }}</p>
+        <details class="ph-task-tools"><summary>Quản lý đầu việc và xem bằng chứng</summary>
         <div v-if="canPlan" class="criteria-actions">
           <button type="button" :disabled="!!pending" @click="edit(criterion)">Sửa đầu việc</button>
           <button type="button" :disabled="!!pending" @click="remove(criterion)">Xóa đầu việc</button>
@@ -321,7 +347,7 @@ const { listQuery, canSearch, filterList } = useListSearch(true)
           <summary>Lịch sử và bằng chứng</summary>
           <div v-for="record in criterion.history" :key="record.id" class="criterion">
             <p>{{ record.source === 'AI' ? 'AI' : 'Giảng viên' }} · {{ outcome(record.source, record.outcome) }} ·
-              {{ new Date(record.createdAt).toLocaleDateString('vi-VN') }}</p>
+              {{ new Date(record.createdAt).toLocaleString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh'}) }}</p>
             <p v-if="record.isCurrent === false">Đánh giá đã được thay thế hoặc cho nội dung trước khi sửa.</p>
             <p v-if="record.git">{{ record.git.baseSha.slice(0, 8) }} → {{ record.git.headSha.slice(0, 8) }}</p>
             <p v-if="record.note">{{ record.note }}</p>
@@ -334,9 +360,10 @@ const { listQuery, canSearch, filterList } = useListSearch(true)
             </details>
           </div>
         </details>
+        </details><section class="ph-comments" aria-label="Nhận xét của giảng viên"><h5>Nhận xét của giảng viên</h5><p v-if="commentsError" role="alert" class="ph-error">{{ commentsError }} <button :disabled="!!pending" @click="loadComments">Tải lại nhận xét</button></p><article v-for="comment in comments.filter(c=>c.criterionId === criterion.id).slice(0,3)" :key="comment.id"><small>{{ comment.actorName }} · {{ new Date(comment.createdAt).toLocaleString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh'}) }}</small><p>{{ comment.text }}</p></article><p v-if="!commentsError && !comments.some(c=>c.criterionId === criterion.id)" class="ph-hint">Chưa có nhận xét riêng cho đầu việc này.</p><details v-if="comments.filter(c=>c.criterionId === criterion.id).length > 3"><summary>Các nhận xét trước (tối đa 20 nhận xét mới nhất)</summary><p v-for="comment in comments.filter(c=>c.criterionId === criterion.id).slice(3)" :key="comment.id">{{ comment.actorName }} · {{ dateText(comment.createdAt) }} · {{ comment.text }}</p></details></section>
         <form v-if="canReview" class="criteria-form" @submit.prevent>
           <p>Xác nhận hoàn thành sẽ tính toàn bộ trọng số đầu việc. Nếu AI chưa xác nhận đạt, giảng viên cần ghi căn cứ đã kiểm tra.</p>
-          <label :for="`review-note-${criterion.id}`">Ghi chú hoặc tham chiếu bằng chứng
+          <label :for="`review-note-${criterion.id}`">Góp ý hoặc căn cứ xác nhận
             <textarea :id="`review-note-${criterion.id}`" v-model.trim="notes[criterion.id]" maxlength="1000" rows="2"
               :disabled="!!pending" :aria-invalid="reviewFeedback[criterion.id]?.type === 'error'"
               :aria-describedby="reviewFeedback[criterion.id] ? `review-feedback-${criterion.id}` : undefined" />
@@ -345,11 +372,14 @@ const { listQuery, canSearch, filterList } = useListSearch(true)
             :role="reviewFeedback[criterion.id].type === 'error' ? 'alert' : 'status'"
             :class="'review-' + reviewFeedback[criterion.id].type">{{ reviewFeedback[criterion.id].message }}</p>
           <div class="criteria-actions">
+            <button type="button" class="ph-primary" :disabled="!!pending || !notes[criterion.id]?.trim()" @click="saveComment(criterion)">{{ pending === 'comment-'+criterion.id ? 'Đang lưu…' : 'Lưu nhận xét' }}</button>
             <button type="button" :disabled="!!pending" @click="review(criterion, true, latest(criterion, 'AI')?.id ?? null)">{{ pending === criterion.id ? 'Đang lưu…' : 'Xác nhận hoàn thành' }}</button>
             <button type="button" :disabled="!!pending" @click="review(criterion, false, latest(criterion, 'AI')?.id ?? null)">Yêu cầu bổ sung</button>
           </div>
         </form>
-      </article>
+      </div></details>
+      <p v-if="details.criteria.length && !filteredCriteria.length" class="ph-empty">Không có đầu việc phù hợp.</p>
+      </div><aside class="ph-work-aside"><section class="ph-card"><h4>Tổng quan Milestone</h4><strong class="ph-big-percent">{{ details.criteria.length ? details.confirmedPercent + '%' : 'Chưa có đầu việc' }}</strong><div class="ph-track"><span :style="{width:details.confirmedPercent+'%'}" /></div><dl><dt>Tổng trọng số</dt><dd>{{ points }}</dd><dt>Đã đạt</dt><dd>{{ details.criteria.reduce((sum,c)=>sum+c.awardedPoints,0) }}/{{ points }}</dd><dt>Bằng chứng AI <span title="Chỉ các đầu việc có bằng chứng đầy đủ được tính toàn bộ trọng số; chưa đối chiếu khác 0%.">ⓘ</span></dt><dd>{{ details.proposedPercent == null ? 'Chưa đối chiếu' : details.proposedPercent + '%' }}</dd></dl><p class="ph-hint">Quyết định của giảng viên được ưu tiên. Lưu nhận xét riêng không thay đổi điểm.</p></section><section class="ph-card"><h4>Hoạt động gần đây</h4><p v-if="!recent.length" class="ph-hint">Chưa có hoạt động.</p><div v-for="item in recent" :key="item.id" class="ph-activity"><p>{{ item.text }}</p><small>{{ new Date(item.date).toLocaleString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh'}) }}</small></div></section></aside></div>
     </template>
   </section>
 </template>
@@ -374,4 +404,8 @@ const { listQuery, canSearch, filterList } = useListSearch(true)
 .criterion-danger { background: #fef2f2; color: #991b1b; border-color: #fca5a5; }
 .review-error { color: #b91c1c; background: #fef2f2; border: 1px solid #fca5a5; border-radius: 6px; padding: .6rem; }
 .review-success { color: #166534; background: #f0fdf4; border: 1px solid #86efac; border-radius: 6px; padding: .6rem; }
+</style>
+
+<style scoped>
+.ph-task>summary { display:flex; flex-wrap:wrap; gap:12px; cursor:pointer; align-items:center; list-style:none; }.ph-task>summary::before {content:'›';font-size:20px;color:#7592c2}.ph-task[open]>summary::before{transform:rotate(90deg)}.ph-task>summary strong{flex:1;min-width:140px}.ph-task-body{margin-top:16px}.ph-comments{margin:15px 0;padding-top:15px;border-top:1px solid #e2e8f0}.ph-comments article p{white-space:pre-wrap}.ph-comments small{color:#78869b}.ph-work-aside{margin-top:15px}.ph-work-aside dl{display:grid;grid-template-columns:1fr auto;gap:14px}.ph-work-aside dd{margin:0}.ph-activity p{font-size:12px;line-height:1.7;overflow-wrap:anywhere}.ph-activity small{font-size:10px;color:#7b8ca7}.ph-guidance{margin:12px 0;color:#6c7b91;font-size:12px}.ph-guidance summary{cursor:pointer}
 </style>

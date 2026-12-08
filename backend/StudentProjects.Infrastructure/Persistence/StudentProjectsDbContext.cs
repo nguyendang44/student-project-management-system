@@ -31,6 +31,7 @@ public sealed class StudentProjectsDbContext(DbContextOptions<StudentProjectsDbC
     public DbSet<GitProgressSchedule> GitProgressSchedules => Set<GitProgressSchedule>();
     public DbSet<GitProgressRun> GitProgressRuns => Set<GitProgressRun>();
     public DbSet<MilestoneCriterion> MilestoneCriteria => Set<MilestoneCriterion>();
+    public DbSet<MilestoneCriterionComment> MilestoneCriterionComments => Set<MilestoneCriterionComment>();
     public DbSet<MilestoneCriterionAssessment> MilestoneCriterionAssessments => Set<MilestoneCriterionAssessment>();
     public DbSet<CodeAnalysisFinding> CodeAnalysisFindings => Set<CodeAnalysisFinding>();
     public DbSet<CodeAnalysisReview> CodeAnalysisReviews => Set<CodeAnalysisReview>();
@@ -216,6 +217,8 @@ public sealed class StudentProjectsDbContext(DbContextOptions<StudentProjectsDbC
 
         modelBuilder.Entity<ProjectEvaluation>(e =>
         {
+            e.HasOne<MilestoneSubmission>().WithMany().HasForeignKey(x => x.SubmissionId).OnDelete(DeleteBehavior.NoAction);
+            e.HasIndex(x => x.SubmissionId);
             e.Property(x => x.Feedback).HasMaxLength(4000);
             e.HasOne<Project>().WithMany().HasForeignKey(x => x.ProjectId).OnDelete(onDelete);
             e.HasOne<User>().WithMany().HasForeignKey(x => x.LecturerUserId).OnDelete(onDelete);
@@ -380,6 +383,13 @@ public sealed class StudentProjectsDbContext(DbContextOptions<StudentProjectsDbC
         modelBuilder.Entity<Project>().ToTable(t => t.ExcludeFromMigrations());
         modelBuilder.Entity<Milestone>().ToTable(t => t.ExcludeFromMigrations());
         modelBuilder.Entity<MilestoneCriterion>().ToTable("MilestoneCriteria", t => t.ExcludeFromMigrations());
+        modelBuilder.Entity<MilestoneCriterionComment>(e => {
+            e.ToTable("MilestoneCriterionComments", t => t.ExcludeFromMigrations());
+            e.Property(x => x.ActorName).HasMaxLength(200);
+            e.Property(x => x.Text).HasMaxLength(1000);
+            e.HasIndex(x => new { x.CriterionId, x.CreatedAt });
+            e.HasOne<MilestoneCriterion>().WithMany().HasForeignKey(x => x.CriterionId).OnDelete(DeleteBehavior.NoAction);
+        });
         modelBuilder.Entity<MilestoneCriterionAssessment>().ToTable("MilestoneCriterionAssessments", t => t.ExcludeFromMigrations());
         modelBuilder.Entity<ProgressUpdate>().ToTable(t => t.ExcludeFromMigrations());
         modelBuilder.Entity<MilestoneSubmission>().ToTable(t => t.ExcludeFromMigrations());

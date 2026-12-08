@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
-import LecturerSupervisionView from './LecturerSupervisionView.vue'
+import { useRoute, useRouter, onBeforeRouteUpdate } from 'vue-router'
+import ProjectOverviewView from './ProjectOverviewView.vue'
+import { provideProjectHub } from '../features/projectHub/projectHub.context'
+const hub = provideProjectHub()
+const { projects, projectId, project, loading, busy, error } = hub
 import ProjectProgressV07View from './ProjectProgressV07View.vue'
 const route = useRoute(), router = useRouter()
 const tabs = [
@@ -11,10 +14,18 @@ const tabs = [
 ] as const
 type Tab = typeof tabs[number]['id']
 const active = computed<Tab>(() => tabs.some(tab => tab.id === route.query.tab) ? route.query.tab as Tab : 'projects')
-const component = computed(() => active.value === 'projects' ? LecturerSupervisionView : ProjectProgressV07View)
+const component = computed(() => active.value === 'projects' ? ProjectOverviewView : ProjectProgressV07View)
 const tabButtons = ref<HTMLButtonElement[]>([])
+onBeforeRouteUpdate((to,from) => {
+  if (hub.dirty.value && (to.query.tab !== from.query.tab || to.query.projectId !== from.query.projectId)) return window.confirm('Có nội dung chưa lưu. Rời mục này và bỏ nội dung đang soạn?')
+})
+function chooseProject(event: Event) {
+  const input = event.target as HTMLSelectElement
+  if (busy.value || hub.dirty.value && !window.confirm('Có nội dung chưa lưu. Đổi đồ án và bỏ nội dung đang soạn?')) { input.value = projectId.value; return }
+  hub.dirty.value = false; projectId.value = input.value
+}
 function select(tab: Tab) {
-  if (active.value !== tab) void router.push({ path:'/project-hub',query:{ ...route.query,tab },hash:route.hash })
+  if (!busy.value && active.value !== tab) void router.push({ path:'/project-hub',query:{ ...route.query,tab },hash:route.hash })
 }
 function keydown(event: KeyboardEvent,index: number) {
   const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 :
@@ -25,16 +36,18 @@ function keydown(event: KeyboardEvent,index: number) {
 </script>
 <template>
   <section class="projects-hub">
-    <header><h2>Dự án và tiến độ</h2><p>Quản lý dự án, kế hoạch Milestone và cập nhật tiến độ trong cùng một trang.</p></header>
+    <header><h2>Dự án và tiến độ</h2><p>Theo dõi kế hoạch, đầu việc và kết quả thực hiện đồ án.</p></header>
+    <p v-if="error" class="ph-error" role="alert">{{ error }} <button :disabled="loading" @click="hub.refresh">Thử lại</button></p>
+    <section class="ph-project" aria-label="Đồ án đang làm việc"><label for="hub-project">Đồ án đang làm việc</label><select id="hub-project" :value="projectId" @change="chooseProject" :disabled="loading || busy"><option v-if="!projects.length" value="">{{ loading ? 'Đang tải đồ án…' : 'Chưa có đồ án' }}</option><option v-for="p in projects" :key="p.id" :value="p.id">{{ p.topicTitle }} · {{ p.studentName }}</option></select><p v-if="project">Sinh viên: <strong>{{ project.studentName }}</strong> · Giảng viên: <strong>{{ project.lecturerName }}</strong></p></section>
     <div class="project-tabs" role="tablist" aria-label="Dự án và tiến độ" aria-orientation="horizontal">
       <button v-for="(tab,index) in tabs" :id="`project-tab-${tab.id}`" :key="tab.id" ref="tabButtons" type="button"
-        role="tab" :aria-selected="active === tab.id" :aria-controls="`project-panel-${tab.id}`" :tabindex="active === tab.id ? 0 : -1"
+        :disabled="busy" role="tab" :aria-selected="active === tab.id" :aria-controls="`project-panel-${tab.id}`" :tabindex="active === tab.id ? 0 : -1"
         :class="{ active:active === tab.id }" @click="select(tab.id)" @keydown="keydown($event,index)">
         <span class="tab-number" aria-hidden="true">{{ index + 1 }}</span>{{ tab.label }}
       </button>
     </div>
     <div :id="`project-panel-${active}`" role="tabpanel" :aria-labelledby="`project-tab-${active}`" class="project-panel">
-      <KeepAlive><component :is="component" :module-id="active" embedded /></KeepAlive>
+      <component :is="component" :module-id="active" embedded />
     </div>
   </section>
 </template>
@@ -48,3 +61,5 @@ header h2 { margin:0 0 .4rem; color:#1e293b; font-size:1.65rem; } header p { mar
 .project-tabs button:focus-visible { outline:3px solid #93b4fb; outline-offset:2px; }.project-panel { display:grid; gap:1rem; min-width:0; }
 @media(max-width:650px) { .project-tabs button { padding:.65rem .25rem; min-height:54px; font-size:.8rem; line-height:1.4; }.tab-number { display:none; } }
 </style>
+
+<style src="../styles/projectWorkspace.css"></style>

@@ -130,6 +130,7 @@ public static class WeeklyReportsEndpoints
                 message = "Bản Word đã có kết quả đối chiếu được lưu. Sinh viên không thể xóa; hãy liên hệ giảng viên." });
             // Preserve historical scores, original text and citations. Only detach the
             // optional file link before removing the submission and binary Word file.
+            if (assessments.Count > 0) await WordComparisonAnnotation.CaptureSourceAsync(weekly, assessments, "submitted", ct);
             foreach (var assessmentId in assessments) {
                 var history = new WordComparisonHistory { Id = assessmentId };
                 weekly.Attach(history);

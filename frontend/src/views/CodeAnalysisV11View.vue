@@ -6,7 +6,7 @@ import { computed, ref, watch } from 'vue'
 import { useAuthStore } from '../stores/auth'
 import GitProgressVerificationPanel from '../components/GitProgressVerificationPanel.vue'
 import GitProgressVerificationFilter from '../components/GitProgressVerificationFilter.vue'
-import { isReview, matchesVerification, verificationCounts, type VerificationFilter } from '../features/gitProgress/gitProgress.verification'
+import { verificationOf, isReview, matchesVerification, verificationCounts, type VerificationFilter } from '../features/gitProgress/gitProgress.verification'
 import type { GitProgressEvidence, GitProgressEvidenceCitation } from '../features/gitProgress/gitProgress.api'
 import { useIntegrationContext } from '../features/integration/integration.context'
 
@@ -34,6 +34,7 @@ const reportItems = computed<GitProgressEvidence[]>(() => {
     })
   } catch { return [] }
 })
+const reviewCount = computed(() => reportItems.value.filter(isReview).length)
 const verificationFilter = ref<VerificationFilter>('all')
 watch(reportId, () => { verificationFilter.value = 'all' })
 const features = computed(() => reportItems.value.filter(item => !isReview(item)))
@@ -45,11 +46,10 @@ const { listQuery, canSearch, filterList } = useListSearch(true)
 </script>
 
 <template>
-  <section v-if="auth.role !== 'Student'" class="analysis-v11">
+  <section v-if="auth.role !== 'Student'" class="analysis-v11 iw-card">
     <header>
-      <h3>Kết quả phân tích AI</h3>
-      <p><RouterLink :to="{ path: '/git-progress', query: { projectId, repositoryId } }">Phân tích tiến độ giữa hai commit →</RouterLink></p>
-      <button type="button" class="refresh-reports" :disabled="reportsLoading || !repositoryId" @click="reloadReports">Làm mới báo cáo</button>
+      <div class="iw-heading"><h3>Kết quả phân tích Git</h3><div class="iw-actions"><button type="button" class="refresh-reports" :disabled="reportsLoading || !repositoryId" @click="reloadReports">Làm mới</button><RouterLink class="iw-button primary" :to="{ path: '/git-progress', query: { projectId, repositoryId } }">Phân tích mới</RouterLink></div></div>
+
     </header>
     <p v-if="error" class="alert" role="alert">{{ error }}</p>
     <div class="controls">
@@ -62,7 +62,7 @@ const { listQuery, canSearch, filterList } = useListSearch(true)
       <label v-if="reports.length">Cặp commit đã phân tích
         <select v-model="reportId" :disabled="reportLoading || reportsLoading">
           <option v-for="item in reports" :key="item.id" :value="item.id">
-            {{ item.baseSha.slice(0, 8) }} → {{ item.headSha.slice(0, 8) }} · {{ item.modelName.split('|run:')[0] }}
+            {{ item.baseSha.slice(0, 8) }} → {{ item.headSha.slice(0, 8) }} · {{ item.partialCoverage ? 'Phạm vi chưa đầy đủ' : 'Đã hoàn tất' }}
           </option>
         </select>
       </label>
@@ -75,13 +75,14 @@ const { listQuery, canSearch, filterList } = useListSearch(true)
     <div class="analysis-content">
       <section v-if="report" class="features">
         <p v-if="incompleteGit(report)" class="alert" role="alert">{{ INCOMPLETE_GIT_MESSAGE }}</p>
-        <h3>Các chức năng có bằng chứng từ Git ({{ features.length }})</h3>
+        <div class="iw-run-summary"><span class="iw-state" :class="{ incomplete: incompleteGit(report) }">{{ incompleteGit(report) ? 'Phạm vi chưa đầy đủ' : 'Đã hoàn tất' }}</span><span v-if="(report.aiDiagnostics?.plannedBatches ?? 0) > 0">{{ report.aiDiagnostics?.completedBatches ?? 0 }}/{{ report.aiDiagnostics?.plannedBatches }} lượt diff</span><div class="iw-run-metrics"><span><b>{{ report.totalCommits }}</b> Commit mới</span><span><b>{{ report.totalFiles }}</b> File thay đổi</span><span class="additions"><b>+{{ report.additions }}</b> Dòng thêm</span><span class="deletions"><b>−{{ report.deletions }}</b> Dòng xóa</span></div></div>
+        <h3>{{ features.length }} nhóm có bằng chứng · {{ reviewCount }} nhận xét cần kiểm tra</h3>
         <p class="context">{{ project?.topicTitle }} · {{ report.baseSha.slice(0, 8) }} → {{ report.headSha.slice(0, 8) }}</p>
         <p v-if="!features.length">Báo cáo đã chọn chưa có nhóm chức năng kèm trích dẫn.</p>
         <ListSearch v-if="canSearch" v-model="listQuery" :items="reportItems" label="Tìm kiếm chức năng AI" /><GitProgressVerificationFilter v-model="verificationFilter" :counts="verificationTotals" />
         <p v-if="!visibleFeatures.length && !reviews.length">Không có nhóm ở mức xác minh đã chọn.</p>
         <article v-for="(item, index) in filterList(visibleFeatures)" :key="item.featureId || item.factId || index" class="feature">
-          <h4>{{ item.title }}</h4>
+          <details class="iw-feature"><summary><span><strong>{{ item.title }}</strong><small>{{ item.description }}</small></span><span class="iw-evidence-badge" :class="verificationOf(item).level">{{ verificationOf(item).label }}</span><span class="iw-feature-link">Xem bằng chứng Git</span></summary>
           <p>{{ item.description }}</p>
           <GitProgressVerificationPanel :item="item" />
           <details v-if="item.citations?.length">
@@ -91,19 +92,22 @@ const { listQuery, canSearch, filterList } = useListSearch(true)
               <pre>{{ citation.evidence }}</pre>
             </div>
           </details>
+          </details>
         </article>
-        <section v-if="reviews.length">
+        <section v-if="reviews.length" class="iw-review-section">
           <h3>Cần kiểm tra lại ({{ reviews.length }})</h3>
           <article v-for="(item, index) in filterList(reviews)" :key="item.featureId || index" class="feature">
-            <h4>{{ item.title }}</h4>
+            <details class="iw-feature"><summary><span><strong>{{ item.title }}</strong><small>{{ item.description }}</small></span><span class="iw-evidence-badge red">Chưa đủ căn cứ</span></summary>
             <p><strong>Nhận xét cần đối chiếu lại:</strong> {{ item.description }}</p>
             <GitProgressVerificationPanel :item="item" />
             <details v-if="item.citations?.length">
               <summary>Xem dòng Git đã trích dẫn (chưa đủ chứng minh nhận xét)</summary>
               <div v-for="(citation, i) in item.citations" :key="i"><p class="path">{{ citation.file }}</p><pre>{{ citation.evidence }}</pre></div>
             </details>
+            </details>
           </article>
         </section>
+        <details class="iw-disclosure"><summary>Phạm vi đọc và kiểm tra AI</summary><p class="context">{{ report.summary }}</p><p class="context">Mô hình: {{ report.modelName.split('|run:')[0] }}</p><RouterLink :to="{ path: '/git-progress', query: { projectId, repositoryId, runId: report.id } }">Xem toàn bộ báo cáo Git →</RouterLink></details>
       </section>
     </div>
   </section>

@@ -2,6 +2,8 @@ import { request } from '../../api/client'
 export interface LecturerCapacityV06 {
   lecturerUserId: string
   lecturerName: string
+  lecturerEmail?: string
+  lecturerSpecialty?: string | null
   specialty: string | null
   registrationPeriodId: string
   periodName: string
@@ -18,6 +20,8 @@ export interface LecturerRequestV06 {
   studentName: string
   lecturerUserId: string
   lecturerName: string
+  lecturerEmail?: string
+  lecturerSpecialty?: string | null
   registrationPeriodId: string
   periodName: string
   status: 'PENDING' | 'OFFERED' | 'ACCEPTED' | 'REJECTED' | 'CANCELLED' | 'REVISION_REQUIRED'
@@ -29,8 +33,10 @@ export interface LecturerRequestV06 {
   draftExpectedContent: string | null
   draftProposedTechnology: string | null
   createdAt: string
+  updatedAt?: string
 }
 export interface ProjectV06 {
+  acceptedLecturerRequestId?: string | null
   id: string
   topicId: string
   topicTitle: string
@@ -38,6 +44,8 @@ export interface ProjectV06 {
   studentName: string
   lecturerUserId: string
   lecturerName: string
+  lecturerEmail?: string
+  lecturerSpecialty?: string | null
   registrationPeriodId: string
   periodName: string
   status: 'DRAFT' | 'REGISTERED' | 'IN_PROGRESS' | 'COMPLETED' | 'CANCELLED'

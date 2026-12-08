@@ -27,9 +27,11 @@ public sealed class WeeklyReportsDbContext(DbContextOptions<WeeklyReportsDbConte
 {
     public DbSet<WeeklyReport> Reports => Set<WeeklyReport>();
     public DbSet<WordComparisonHistory> Comparisons => Set<WordComparisonHistory>();
+    public DbSet<WordComparisonAnnotation> Annotations => Set<WordComparisonAnnotation>();
     protected override void OnModelCreating(ModelBuilder model)
     {
         WordComparisonHistory.Map(model);
+        WordComparisonAnnotation.Map(model);
         model.Entity<WeeklyReport>(e =>
         {
             e.ToTable("WeeklyReports"); e.HasKey(x => x.Id);

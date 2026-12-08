@@ -1,20 +1,26 @@
 <script setup lang="ts">
+import { computed, ref, watch } from 'vue'
 import type { WordComparisonResult, WordFunctionSelection } from '../features/gitProgress/gitProgress.api'
 const props = defineProps<{ result: WordComparisonResult; selection: WordFunctionSelection | null }>()
+const needsOnly = ref(false)
+const visibleRows = computed(() => props.result.items.filter(row => !needsOnly.value || row.status !== 'full'))
+watch(() => props.result, () => { needsOnly.value = false })
 function originalItems(id: number) {
   const ids = new Set(props.selection?.functions.find(f => f.id === id)?.sourceIds ?? [])
   return props.selection?.document.items.filter(i => ids.has(i.id)) ?? []
 }
 </script>
 <template><div class="word-result-view">
-      <h4>Tỷ lệ có bằng chứng {{ result.score }}%</h4>
+      <section class="iw-comparison-summary"><div class="iw-heading"><h4>Kết quả đối chiếu</h4><span class="iw-state">Đã hoàn tất</span></div><div class="iw-result-metrics"><div class="iw-score"><strong>{{ result.score }}%</strong><span>có bằng chứng Git</span></div><div class="full"><strong>{{ result.full }}</strong><span>Đầy đủ</span></div><div class="partial"><strong>{{ result.partial }}</strong><span>Một phần</span></div><div class="missing"><strong>{{ result.missing }}</strong><span>Chưa tìm thấy</span></div><button type="button" class="iw-button" :aria-pressed="needsOnly" @click="needsOnly = !needsOnly">{{ needsOnly ? 'Xem tất cả nhóm' : `Xem các mục cần bổ sung (${result.partial + result.missing})` }}</button></div><p class="word-hint">Tỷ lệ phản ánh bằng chứng Git, không phải điểm môn học hay kết luận test đã pass.</p></section>
       <p v-if="result.gitCoverageWarning" class="word-scope-warning" role="status">{{ result.gitCoverageWarning }}</p>
-      <p>{{ result.full }} đầy đủ · {{ result.partial }} một phần · {{ result.missing }} chưa tìm thấy</p>
+      <details class="iw-disclosure"><summary>Cách tính tỷ lệ và phạm vi đối chiếu</summary>      <p>{{ result.full }} đầy đủ · {{ result.partial }} một phần · {{ result.missing }} chưa tìm thấy</p>
       <p class="word-hint">Tỷ lệ = (nhóm đầy đủ + 0,5 × nhóm một phần) / {{ result.items.length }} nhóm công việc × 100%. Mỗi chức năng hoặc nhóm bổ sung có trọng số bằng nhau. Mức hỗ trợ của chức năng trên 80% được xếp đầy đủ và tính 1; đúng 80% vẫn là một phần và tính 0,5. Đây là mức hỗ trợ từ Git, không phải độ giống câu chữ, điểm số hay kết luận sinh viên đã làm đúng. Nhóm Git màu đỏ không được dùng làm căn cứ.</p>
       <p v-if="result.items.every(row => row.assessmentMode === 'whole-function')" class="word-hint">% hỗ trợ từng nhóm do AI ước lượng từ toàn bộ mô tả và bằng chứng Git, không tính bằng số câu hoặc số bước triển khai.</p>
       <p v-else class="word-hint">Đây là kết quả cũ trước khi chuyển sang đối chiếu toàn chức năng. Chi tiết cũ được giữ nguyên trong lịch sử.</p>
+      </details>
       <ol class="word-results">
-        <li v-for="row in result.items" :key="row.id" :class="row.status">
+        <li v-for="row in visibleRows" :key="row.id" :class="row.status">
+          <details class="iw-word-result"><summary><span class="iw-evidence-badge" :class="row.status">{{ { full: 'Đầy đủ', partial: 'Một phần', missing: 'Chưa tìm thấy' }[row.status] }}</span><strong>{{ row.claim }}</strong><span>Xem chi tiết</span></summary>
           <strong>{{ { full: 'Đầy đủ · Đạt ngưỡng trên 80%', partial: 'Có bằng chứng một phần', missing: 'Chưa tìm thấy bằng chứng' }[row.status] }}</strong>
           <small v-if="row.location">{{ row.section }} · {{ row.location }}</small>
           <p>{{ row.claim }}</p>
@@ -41,6 +47,7 @@ function originalItems(id: number) {
           </details>
           <details v-if="row.evidence.length"><summary>Xem dòng Git</summary>
             <div v-for="citation in row.evidence" :key="citation.id"><p class="word-hint">{{ citation.title }} · {{ citation.file }}</p><pre>{{ citation.evidence }}</pre></div>
+          </details>
           </details>
         </li>
       </ol>

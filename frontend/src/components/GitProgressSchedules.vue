@@ -93,8 +93,8 @@ const { listQuery, canSearch, filterList } = useListSearch(true)
     <div class="schedule-fields">
       <label for="git-scheduled-at">Hẹn giờ phân tích <span>(giờ Việt Nam, UTC+7)</span></label>
       <input id="git-scheduled-at" v-model="localTime" aria-label="Ngày giờ hẹn phân tích" type="datetime-local" :disabled="!!current || saving || cancelling || !loaded" />
-      <p v-if="current" class="hint">Lịch hiện tại: <strong>{{ time(current.scheduledAt) }}</strong> · {{ labels[current.status] }}</p>
-      <p v-else-if="!latest" class="hint">Cần một báo cáo COMPLETED trong lịch sử để làm mốc.</p>
+      <p v-if="current" class="hint">Lịch hiện tại: <strong>{{ time(current.scheduledAt) }}</strong> <span class="schedule-status">{{ labels[current.status] }}</span></p>
+      <p v-else-if="!latest" class="hint">Cần một báo cáo đã hoàn tất trong lịch sử để làm mốc.</p>
       <p v-else class="hint">Đến giờ, lấy Head của báo cáo hoàn tất mới nhất làm mốc so với commit mới nhất trên GitHub.</p>
     </div>
     <div class="schedule-action">
@@ -104,7 +104,7 @@ const { listQuery, canSearch, filterList } = useListSearch(true)
     </div>
     <div class="schedule-details">
       <p v-if="message" role="status" class="success">{{ message }}</p><p v-if="error" role="alert" class="error">{{ error }}</p>
-      <details><summary>Lịch hẹn của Project ({{ total }})</summary>
+      <details><summary>Lịch hẹn của đồ án ({{ total }})</summary>
         <button type="button" class="refresh" :disabled="loading || saving || cancelling || !projectId" @click="error = ''; load()">Làm mới lịch</button>
         <p v-if="!items.length && !loading && !error" class="hint">Chưa có lịch hẹn.</p>
         <ListSearch v-if="canSearch" v-model="listQuery" :items="items" label="Tìm kiếm lịch hẹn" /><article v-for="item in filterList(items)" :key="item.id" class="schedule-row">
@@ -119,15 +119,16 @@ const { listQuery, canSearch, filterList } = useListSearch(true)
   </div>
 </template>
 <style scoped>
-.schedule-inline { display:contents; }
-.schedule-fields { grid-column:1 / 3; display:grid; gap:.4rem; min-width:0; }
-label { font-weight:500; } label span { font-weight:400; font-size:.85rem; color:#64748b; }
-input { width:100%; min-width:0; box-sizing:border-box; min-height:42px; padding:.55rem; border:1px solid #94a3b8; border-radius:6px; font:inherit; background:var(--surface,#fff); color:inherit; }
-.schedule-action { grid-column:3; align-self:start; padding-top:1.75rem; }
+.schedule-inline { grid-column:1 / -1; display:grid; grid-template-columns:minmax(0,1fr) minmax(190px,auto); align-items:start; gap:.7rem 1.25rem; margin-top:.4rem; padding:1.2rem; border:1px solid #e1e8f4; border-radius:12px; background:#f8faff; }
+.schedule-fields { grid-column:1; display:grid; gap:.4rem; min-width:0; }
+.schedule-status { display:inline-block; color:#2452b8; background:#e7efff; border-radius:30px; padding:.15rem .6rem; margin-left:.35rem; }
+label { font-weight:600; } label span { font-weight:400; font-size:.85rem; color:#64748b; }
+input { width:100%; min-width:0; box-sizing:border-box; min-height:42px; padding:.55rem; border:1px solid #d9e1ed; border-radius:9px; font:inherit; background:var(--surface,#fff); color:inherit; }
+.schedule-action { grid-column:2; align-self:start; padding-top:1.8rem; }
 .schedule-action button { width:100%; min-height:42px; }
 .schedule-details { grid-column:1 / -1; min-width:0; }
 .hint { font-size:.85rem; color:#64748b; line-height:1.5; margin:.2rem 0; overflow-wrap:anywhere; }
-button,a { font:inherit; } button { padding:.65rem .8rem; border:0; border-radius:6px; background:#1d4ed8; color:white; cursor:pointer; }
+button,a { font:inherit; } button { padding:.65rem .8rem; border:0; border-radius:9px; background:#1d4ed8; color:white; cursor:pointer; }
 button:disabled { opacity:.55; cursor:default; } button.cancel-schedule { background:#fff; color:#b91c1c; border:1px solid #fca5a5; }
 button.refresh { margin:.7rem 0; padding:.4rem .6rem; background:#f1f5f9; color:#2452b8; }
 summary { cursor:pointer; font-size:.88rem; color:#475569; }

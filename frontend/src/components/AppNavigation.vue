@@ -9,10 +9,17 @@ const emit = defineEmits<{ toggle: []; navigate: [] }>()
 const route=useRoute(), auth=useAuthStore()
 const groups = computed(() => {
   const visible=modules.filter(m=>m.navigation!==false && auth.role && m.roles.includes(auth.role))
-  const order=['Chung','Dự án','Đề tài','Báo cáo','Quản trị']
+  if(auth.role==='Admin') {
+    const used=new Set<string>()
+    const pick=(name:string,ids:string[],collapsible=false)=>({name,collapsible,items:ids.flatMap(id=>{const item=visible.find(m=>m.id===id);if(item){used.add(id);return[item]}return[]})})
+    const result=[pick('Chung',['dashboard','notifications']),pick('Quản lý',['users','periods','topicshub','lecturershub','projectshub']),pick('Báo cáo',['statistics','reports','ai']),pick('Lưu trữ',['proposals']),pick('Theo dõi chi tiết',['guidance','submissions','evaluations','gitprogress'],true)]
+    result.push(pick('Quản trị nâng cao',visible.filter(m=>!used.has(m.id)).map(m=>m.id),true))
+    return result.filter(g=>g.items.length)
+  }
+  const order=['Chung','Dự án','Đề tài','Báo cáo','Quản trị','Lưu trữ']
   const names=[...new Set(visible.map(m=>m.group))]
   return [...order.filter(name=>names.includes(name)),...names.filter(name=>!order.includes(name))]
-    .map(name=>({name,items:visible.filter(m=>m.group===name)}))
+    .map(name=>({name,collapsible:false,items:visible.filter(m=>m.group===name)}))
 })
 function destination(item: ModuleSpec) {
   return item.id==='gitprogress' ? {path:item.path,query:{projectId:route.query.projectId,repositoryId:route.query.repositoryId}}
@@ -21,7 +28,7 @@ function destination(item: ModuleSpec) {
 }
 </script>
 <template>
-  <div class="sp-navigation" :class="{'is-compact':compact}">
+  <div class="sp-navigation" :class="{'is-compact':compact,'is-admin':auth.role==='Admin'}">
     <div class="sp-nav-brand-row">
       <RouterLink to="/dashboard" class="sp-nav-brand" :title="compact ? 'StudentProjects — Dashboard' : undefined" aria-label="StudentProjects, về Dashboard" @click="emit('navigate')">
         <span class="sp-nav-mark" aria-hidden="true">SP</span><span v-if="!compact" class="sp-nav-brand-copy"><strong>StudentProjects</strong><small>Quản lý đồ án sinh viên</small></span>
@@ -29,13 +36,13 @@ function destination(item: ModuleSpec) {
       <button type="button" class="sp-nav-toggle" :aria-label="mobile ? 'Đóng menu' : compact ? 'Mở rộng menu' : 'Thu gọn menu'" :title="mobile ? 'Đóng menu' : compact ? 'Mở rộng menu' : 'Thu gọn menu'" @click="emit('toggle')"><AppIcon :name="mobile ? 'close' : compact ? 'expand' : 'collapse'" :size="18" /></button>
     </div>
     <div class="sp-nav-scroll">
-      <nav v-for="group in groups" :key="group.name" :aria-label="group.name" class="sp-nav-group">
-        <p v-if="!compact" class="sp-nav-title">{{ group.name }}</p><div v-else class="sp-nav-divider" aria-hidden="true"></div>
+      <component :is="group.collapsible?'details':'nav'" v-for="group in groups" :key="group.name" :aria-label="group.name" class="sp-nav-group" :open="group.collapsible && group.items.some(item=>route.path===item.path)?true:undefined">
+        <summary v-if="group.collapsible" class="sp-nav-title" :title="compact?group.name:undefined"><span :class="compact?'sp-visually-hidden':''">{{group.name}}</span><AppIcon name="chevron" :size="12" /></summary><p v-else-if="!compact" class="sp-nav-title">{{ group.name }}</p><div v-else class="sp-nav-divider" aria-hidden="true"></div>
         <RouterLink v-for="item in group.items" :key="item.id" :to="destination(item)" class="sp-nav-link" :title="compact ? item.title : undefined" @click="emit('navigate')">
           <AppIcon :name="item.id" /><span :class="compact ? 'sp-visually-hidden' : 'sp-nav-label'">{{ item.title }}</span>
           <span v-if="item.id==='notifications' && unread" class="sp-nav-count" :aria-label="`${unread} thông báo chưa đọc`">{{ unread>99 ? '99+' : unread }}</span>
         </RouterLink>
-      </nav>
+      </component>
     </div>
     <div class="sp-nav-footer"><span class="sp-nav-footer-mark" aria-hidden="true"></span><div v-if="!compact"><strong>StudentProjects</strong><span>Hỗ trợ học tập và hướng dẫn</span></div></div>
   </div>
@@ -76,5 +83,12 @@ function destination(item: ModuleSpec) {
 .is-compact .sp-nav-footer { justify-content:center; padding:21px 0; margin:0 16px; }
 .sp-visually-hidden { position:absolute; width:1px; height:1px; padding:0; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
 .sp-navigation :is(a,button):focus-visible { outline:3px solid #a7c2ff; outline-offset:2px; }
+.is-admin .sp-nav-group { margin-bottom:5px; }
+.is-admin .sp-nav-title { margin-top:13px; margin-bottom:6px; }
+.is-admin .sp-nav-link { min-height:39px; padding-top:9px; padding-bottom:9px; margin:2px 0; }
+.sp-nav-group>summary { display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;list-style:none;min-height:29px; }
+.sp-nav-group>summary::-webkit-details-marker { display:none; }
+.sp-nav-group[open]>summary svg { transform:rotate(90deg); }
+.sp-nav-group>summary:focus-visible { outline:3px solid #a7c2ff;outline-offset:2px; }
 @media(prefers-reduced-motion:reduce) { .sp-nav-link { transition:none; } }
 </style>

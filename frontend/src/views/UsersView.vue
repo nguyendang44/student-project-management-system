@@ -1,102 +1,54 @@
 <script setup lang="ts">
-import { nextTick, onMounted, reactive, ref } from 'vue'
-import { usersApi } from '../features/users/users.api'
-import { HttpError } from '../api/client'
-import type { CreateUserPayload, ManagedRole, ManagedUser, PaginatedUsers } from '../features/users/users.types'
-
-const listing = ref<PaginatedUsers>({ items: [], total: 0, page: 1, pageSize: 20 })
-const filterRole = ref('')
-const search = ref('')
-const loading = ref(false)
-const saving = ref(false)
-const error = ref('')
-const success = ref('')
-const editor = ref<'none' | 'create' | 'edit'>('none')
-const editorPanel = ref<HTMLElement | null>(null)
-function focusEditor() { void nextTick(() => editorPanel.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })) }
-const editingId = ref('')
-const form = reactive<CreateUserPayload>({ role: 'Student', fullName: '', email: '', password: '', studentCode: '', faculty: '', specialty: '' })
-function message(err: unknown) {
-  if (err instanceof HttpError) return err.payload?.message || `API error (${err.status})`
-  return err instanceof Error ? err.message : 'Có lỗi khi xử lý dữ liệu.'
-}
-async function reload(page = 1) {
-  loading.value = true; error.value = ''
-  try { listing.value = await usersApi.list({ role: filterRole.value, search: search.value.trim(), page, pageSize: 20 }) }
-  catch (err) { error.value = message(err) }
-  finally { loading.value = false }
-}
-function clearForm() {
-  form.role = 'Student'; form.fullName = ''; form.email = ''; form.password = ''
-  form.studentCode = ''; form.faculty = ''; form.specialty = ''
-}
-function startCreate() { clearForm(); editingId.value = ''; editor.value = 'create'; error.value = ''; success.value = ''; focusEditor() }
-function startEdit(user: ManagedUser) {
-  clearForm(); editingId.value = user.id; editor.value = 'edit'; error.value = ''; success.value = ''
-  form.role = user.role; form.fullName = user.fullName; form.email = user.email
-  form.studentCode = user.studentCode || ''; form.faculty = user.faculty || ''; form.specialty = user.specialty || ''; focusEditor()
-}
-async function save() {
-  saving.value = true; error.value = ''; success.value = ''
-  try {
-    if (editor.value === 'create') {
-      if (form.password.length < 12) { error.value = 'Mật khẩu cần ít nhất 12 ký tự.'; return }
-      await usersApi.create({ ...form })
-      success.value = 'Tạo tài khoản thành công.'
-    } else if (editor.value === 'edit') {
-      await usersApi.update(editingId.value, { fullName: form.fullName, email: form.email,
-        studentCode: form.studentCode, faculty: form.faculty, specialty: form.specialty })
-      success.value = 'Cập nhật tài khoản thành công.'
-    }
-    form.password = ''; editor.value = 'none'; await reload(listing.value.page)
-  } catch (err) { error.value = message(err) }
-  finally { saving.value = false }
-}
-async function toggle(user: ManagedUser) {
-  if (!window.confirm(`${user.isActive ? 'Vô hiệu hóa' : 'Kích hoạt lại'} tài khoản ${user.fullName}?`)) return
-  error.value = ''; success.value = ''
-  try { await usersApi.setStatus(user.id, !user.isActive); success.value = 'Đã thay đổi trạng thái tài khoản.'; await reload(listing.value.page) }
-  catch (err) { error.value = message(err) }
-}
-function setRole(next: string) { filterRole.value = next; void reload() }
-onMounted(() => void reload())
+import {computed,onMounted,onUnmounted,reactive,ref,watch} from 'vue'
+import {usersApi} from '../features/users/users.api'
+import {requestFile,HttpError} from '../api/client'
+import {downloadFile} from '../utils/workbook'
+import AdminDialog from '../components/AdminDialog.vue'
+import AppIcon from '../components/AppIcon.vue'
+import type {CreateUserPayload,ManagedUser,PaginatedUsers} from '../features/users/users.types'
+import '../styles/adminWorkspace.css'
+const listing=ref<PaginatedUsers>({items:[],total:0,page:1,pageSize:10}),summary=ref<{total:number;students:number;lecturers:number;inactive:number}|null>(null)
+const role=ref(''),active=ref(''),search=ref(''),loading=ref(true),saving=ref(false),error=ref(''),success=ref(''),dialogError=ref('')
+const mode=ref<''|'create'|'edit'|'detail'|'password'|'status'|'import'>(''),target=ref<ManagedUser|null>(null),password=ref(''),confirmation=ref(''),importFile=ref<File|null>(null),importErrors=ref<{row:number;message:string}[]>([])
+const form=reactive<CreateUserPayload>({role:'Student',fullName:'',email:'',password:'',studentCode:'',faculty:'',specialty:''})
+let controller:AbortController|undefined,sequence=0,disposed=false
+const msg=(e:unknown)=>e instanceof Error?e.message:'Chưa xử lý được yêu cầu. Vui lòng thử lại.'
+const initials=(s:string)=>s.trim().split(/\s+/).slice(-2).map(x=>x[0]).join('').toLocaleUpperCase('vi-VN')
+const title=computed(()=>({create:'Tạo tài khoản',edit:'Sửa thông tin tài khoản',detail:'Chi tiết tài khoản',password:'Đặt lại mật khẩu',status:target.value?.isActive?'Vô hiệu hóa tài khoản':'Kích hoạt lại tài khoản',import:'Nhập sinh viên từ Excel'}[mode.value as Exclude<typeof mode.value,''>]||''))
+async function load(page=1){controller?.abort();controller=new AbortController();const signal=controller.signal,seq=++sequence;loading.value=true;error.value=''
+ try{const [rows,counts]=await Promise.all([usersApi.list({role:role.value,isActive:active.value,search:search.value.trim(),page,pageSize:10},signal),usersApi.summary(signal)]);if(disposed||seq!==sequence)return;listing.value=rows;summary.value=counts;if(page>1&&!rows.items.length&&rows.total>0){void load(Math.ceil(rows.total/10))}}
+ catch(e){if(!signal.aborted&&!disposed&&seq===sequence)error.value=msg(e)}finally{if(seq===sequence&&!disposed)loading.value=false}}
+function close(){if(saving.value)return;mode.value='';password.value='';confirmation.value='';form.password='';importFile.value=null;dialogError.value='';importErrors.value=[]}
+function open(next:Exclude<typeof mode.value,''>,user?:ManagedUser){if(saving.value)return;document.querySelectorAll<HTMLDetailsElement>('.aw-menu[open]').forEach(menu=>menu.open=false);target.value=user??null;dialogError.value='';password.value='';confirmation.value='';importErrors.value=[];importFile.value=null;Object.assign(form,{role:user?.role??'Student',fullName:user?.fullName??'',email:user?.email??'',studentCode:user?.studentCode??'',faculty:user?.faculty??'',specialty:user?.specialty??'',password:''});mode.value=next}
+async function save(){if(saving.value)return;saving.value=true;dialogError.value='';importErrors.value=[]
+ try{let text='Đã lưu tài khoản.'
+  if(mode.value==='create'){await usersApi.create({...form});text='Đã tạo tài khoản.'}
+  else if(mode.value==='edit'&&target.value){await usersApi.update(target.value.id,{fullName:form.fullName,email:form.email,studentCode:form.studentCode,faculty:form.faculty,specialty:form.specialty})}
+  else if(mode.value==='password'&&target.value){if(password.value!==confirmation.value)throw new Error('Hai lần nhập mật khẩu chưa khớp.');text=(await usersApi.resetPassword(target.value.id,password.value)).message}
+  else if(mode.value==='status'&&target.value){await usersApi.setStatus(target.value.id,!target.value.isActive);text=target.value.isActive?'Đã vô hiệu hóa tài khoản.':'Đã kích hoạt lại tài khoản.'}
+  else if(mode.value==='import'){if(!importFile.value)throw new Error('Chọn file Excel trước khi nhập.');text=(await usersApi.importStudents(importFile.value,password.value)).message}
+  else return
+  saving.value=false;close();success.value=text;await load(listing.value.page)
+ }catch(e){dialogError.value=msg(e);if(e instanceof HttpError){const payload=e.payload as (typeof e.payload&{errors?:{row:number;message:string}[]});importErrors.value=payload?.errors??[]}}
+ finally{saving.value=false}}
+async function template(){saving.value=true;try{downloadFile(await requestFile('/users/import-template'),'mau-danh-sach-sinh-vien.xlsx')}catch(e){dialogError.value=msg(e)}finally{saving.value=false}}
+function fileChange(e:Event){importFile.value=(e.target as HTMLInputElement).files?.[0]??null}
+watch([role,active],()=>void load());onMounted(()=>void load());onUnmounted(()=>{disposed=true;sequence++;controller?.abort();password.value='';form.password=''})
 </script>
-<template>
-  <section class="intro"><span class="section-chip">Quản trị · FR-03, FR-04</span><h2>Quản lý người dùng</h2><p>Admin tạo, cập nhật, tìm kiếm và vô hiệu hóa tài khoản Student/Lecturer. Dữ liệu lấy từ API thật.</p></section>
-  <div v-if="error" class="user-alert error" role="alert">{{ error }}</div>
-  <div v-if="success" class="user-alert success" role="status">{{ success }}</div>
-  <article class="panel users-panel">
-    <div class="panel-heading"><h3>Danh sách tài khoản ({{ listing.total }})</h3><button type="button" class="action-primary" @click="startCreate">+ Tạo tài khoản</button></div>
-    <form class="user-filters" @submit.prevent="reload()">
-      <label>Vai trò<select :value="filterRole" @change="setRole(($event.target as HTMLSelectElement).value)"><option value="">Tất cả</option><option value="Student">Sinh viên</option><option value="Lecturer">Giảng viên</option></select></label>
-      <label>Tìm kiếm<input v-model="search" maxlength="200" placeholder="Họ tên, email, mã sinh viên" /></label>
-      <button type="submit" class="action-secondary">Tìm kiếm</button>
-    </form>
-    <div class="table-scroller"><table><thead><tr><th>Họ tên / Email</th><th>Vai trò</th><th>Mã SV / Chuyên môn</th><th>Trạng thái</th><th>Thao tác</th></tr></thead><tbody>
-      <tr v-if="loading"><td colspan="5" class="empty-cell">Đang tải danh sách...</td></tr>
-      <tr v-else-if="!listing.items.length"><td colspan="5" class="empty-cell">Không có tài khoản phù hợp.</td></tr>
-      <tr v-for="user in listing.items" :key="user.id"><td><strong>{{ user.fullName }}</strong><div class="secondary-cell">{{ user.email }}</div></td>
-        <td>{{ user.role === 'Student' ? 'Sinh viên' : 'Giảng viên' }}</td><td>{{ user.role === 'Student' ? user.studentCode : user.specialty || 'Chưa cập nhật' }}</td>
-        <td><span :class="['status-label', user.isActive ? 'active' : 'inactive']">{{ user.isActive ? 'Hoạt động' : 'Đã khóa' }}</span></td>
-        <td class="actions"><button type="button" @click="startEdit(user)">Sửa</button><button type="button" @click="toggle(user)">{{ user.isActive ? 'Vô hiệu hóa' : 'Kích hoạt' }}</button></td></tr>
-    </tbody></table></div>
-    <div class="user-pagination"><span>Trang {{ listing.page }} / {{ Math.max(1, Math.ceil(listing.total / listing.pageSize)) }}</span>
-      <button type="button" :disabled="listing.page <= 1 || loading" @click="reload(listing.page - 1)">Trước</button>
-      <button type="button" :disabled="listing.page * listing.pageSize >= listing.total || loading" @click="reload(listing.page + 1)">Sau</button></div>
-  </article>
-  <article v-if="editor !== 'none'" ref="editorPanel" class="panel user-editor">
-    <div class="panel-heading"><h3>{{ editor === 'create' ? 'Tạo tài khoản' : 'Chỉnh sửa tài khoản' }}</h3><button type="button" class="action-secondary" @click="editor = 'none'; form.password = ''">Đóng</button></div>
-    <form class="user-form" @submit.prevent="save">
-      <label v-if="editor === 'create'">Vai trò<select v-model="form.role"><option value="Student">Sinh viên</option><option value="Lecturer">Giảng viên</option></select></label>
-      <p v-else>Vai trò: <strong>{{ form.role === 'Student' ? 'Sinh viên' : 'Giảng viên' }}</strong> (không cho phép thay đổi)</p>
-      <label>Họ tên<input v-model.trim="form.fullName" maxlength="200" required /></label>
-      <label>Email<input v-model.trim="form.email" type="email" maxlength="256" required /></label>
-      <label v-if="editor === 'create'">Mật khẩu ban đầu<input v-model="form.password" type="password" minlength="12" maxlength="128" required autocomplete="new-password" /></label>
-      <label v-if="form.role === 'Student'">Mã sinh viên<input v-model.trim="form.studentCode" maxlength="40" required /></label>
-      <label v-if="form.role === 'Student'">Khoa<input v-model.trim="form.faculty" maxlength="200" /></label>
-      <label v-if="form.role === 'Lecturer'">Chuyên môn<input v-model.trim="form.specialty" maxlength="300" /></label>
-      <button type="submit" class="action-primary" :disabled="saving">{{ saving ? 'Đang lưu...' : 'Lưu tài khoản' }}</button>
-    </form>
-    <p class="disclaimer">Chỉ quản lý Student/Lecturer. Mật khẩu được xử lý và hash phía Backend, không hiển thị trong danh sách.</p>
-  </article>
-</template>
+<template><section class="admin-workspace users-management">
+<header class="aw-heading"><div><h2>Quản lý người dùng</h2><p>Quản lý tài khoản sinh viên và giảng viên.</p></div><div class="aw-actions"><button class="aw-button primary" :disabled="saving" @click="open('create')">+ Tạo tài khoản</button><button class="aw-button" :disabled="saving" @click="open('import')">Nhập Excel</button></div></header>
+<p v-if="error" class="aw-notice red" role="alert">{{error}} <span v-if="summary">Đang giữ dữ liệu lần tải trước.</span> <button class="aw-button compact" @click="load(listing.page)">Thử lại</button></p><p v-if="success" class="aw-notice green" role="status">{{success}}</p>
+<div class="aw-metrics"><article v-for="c in [{label:'Tổng tài khoản',value:summary?.total,icon:'users'},{label:'Sinh viên',value:summary?.students,icon:'lecturerconfirmation'},{label:'Giảng viên',value:summary?.lecturers,icon:'lecturershub'},{label:'Đã vô hiệu hóa',value:summary?.inactive,icon:'notifications'}]" :key="c.label" class="aw-card aw-metric"><span class="aw-icon blue"><AppIcon :name="c.icon" /></span><div><strong>{{c.value??'—'}}</strong><span>{{c.label}}</span></div></article></div>
+<article class="aw-card"><div class="aw-card-heading"><h3>Danh sách tài khoản <span class="aw-count">{{listing.total}}</span><small>Tổng hợp tài khoản sinh viên và giảng viên; không gồm Admin.</small></h3></div>
+<form class="aw-filters" @submit.prevent="load()"><label class="grow">Tìm kiếm<input v-model="search" maxlength="200" placeholder="Họ tên, email, mã sinh viên…" type="search" /></label><label>Vai trò<select v-model="role" aria-label="Vai trò"><option value="">Tất cả vai trò</option><option value="Student">Sinh viên</option><option value="Lecturer">Giảng viên</option></select></label><label>Trạng thái<select v-model="active" aria-label="Trạng thái"><option value="">Tất cả trạng thái</option><option value="true">Hoạt động</option><option value="false">Đã vô hiệu hóa</option></select></label><button class="aw-button" :disabled="loading" type="submit">Tìm kiếm</button><button class="aw-button" :disabled="loading" type="button" @click="load(listing.page)">Làm mới</button></form>
+<div class="aw-table-scroll"><table><thead><tr><th>Họ tên / Email</th><th>Vai trò</th><th>Mã SV / Chuyên môn</th><th>Trạng thái</th><th>Thao tác</th></tr></thead><tbody><tr v-if="loading&&!summary"><td colspan="5" class="aw-empty">Đang tải tài khoản…</td></tr><tr v-else-if="!listing.items.length"><td colspan="5" class="aw-empty">{{error?'Chưa tải được dữ liệu.':'Không có tài khoản phù hợp.'}}</td></tr>
+<tr v-for="u in listing.items" :key="u.id"><td><div class="aw-cell-user"><span class="aw-avatar">{{initials(u.fullName)}}</span><div><strong>{{u.fullName}}</strong><small>{{u.email}}</small></div></div></td><td><span class="aw-badge blue">{{u.role==='Student'?'Sinh viên':'Giảng viên'}}</span></td><td>{{u.role==='Student'?u.studentCode:u.specialty||'Chưa cập nhật'}}</td><td><span class="aw-badge" :class="u.isActive?'green':'gray'">{{u.isActive?'Hoạt động':'Đã vô hiệu hóa'}}</span></td><td><div class="aw-table-actions"><button class="aw-button compact" :disabled="saving||loading" @click="open('detail',u)">Xem chi tiết</button><button v-if="!u.isActive" class="aw-button compact" :disabled="saving||loading" @click="open('status',u)">Kích hoạt lại</button><details class="aw-menu"><summary :aria-label="'Thao tác tài khoản '+u.fullName">•••</summary><div><button :disabled="saving||loading" @click="open('edit',u)">Sửa thông tin</button><button :disabled="saving||loading" @click="open('password',u)">Đặt lại mật khẩu</button><button class="aw-danger" :disabled="saving||loading" @click="open('status',u)">{{u.isActive?'Vô hiệu hóa':'Kích hoạt lại'}}</button></div></details></div></td></tr></tbody></table></div>
+<footer class="aw-pagination"><span>Hiển thị {{listing.items.length}} / {{listing.total}} tài khoản theo bộ lọc</span><div><button class="aw-button compact" :disabled="loading||listing.page<=1" @click="load(listing.page-1)">Trước</button><span>Trang {{listing.page}} / {{Math.max(1,Math.ceil(listing.total/listing.pageSize))}}</span><button class="aw-button compact" :disabled="loading||listing.page*listing.pageSize>=listing.total" @click="load(listing.page+1)">Sau</button></div></footer></article>
+<AdminDialog v-if="mode" :title="title" :busy="saving" @close="close"><p v-if="dialogError" class="aw-notice red" role="alert">{{dialogError}}</p><ul v-if="importErrors.length" class="aw-import-errors"><li v-for="e in importErrors" :key="e.row">Dòng {{e.row}}: {{e.message}}</li></ul>
+<dl v-if="mode==='detail'&&target" class="aw-detail-grid"><dt>Họ tên</dt><dd>{{target.fullName}}</dd><dt>Email</dt><dd>{{target.email}}</dd><dt>Vai trò</dt><dd>{{target.role==='Student'?'Sinh viên':'Giảng viên'}}</dd><dt>{{target.role==='Student'?'Mã sinh viên':'Chuyên môn'}}</dt><dd>{{target.studentCode||target.specialty||'Chưa cập nhật'}}</dd><dt v-if="target.role==='Student'">Khoa</dt><dd v-if="target.role==='Student'">{{target.faculty||'Chưa cập nhật'}}</dd><dt>Trạng thái</dt><dd>{{target.isActive?'Hoạt động':'Đã vô hiệu hóa'}}</dd></dl>
+<form v-else class="aw-form" @submit.prevent="save"><template v-if="mode==='create'||mode==='edit'"><label v-if="mode==='create'">Vai trò<select v-model="form.role" :disabled="saving"><option value="Student">Sinh viên</option><option value="Lecturer">Giảng viên</option></select></label><p v-else>Vai trò: {{form.role==='Student'?'Sinh viên':'Giảng viên'}} (không thay đổi).</p><label>Họ tên<input v-model.trim="form.fullName" maxlength="200" required :disabled="saving" /></label><label>Email<input v-model.trim="form.email" type="email" maxlength="256" required :disabled="saving" /></label><label v-if="mode==='create'">Mật khẩu ban đầu<input v-model="form.password" type="password" autocomplete="new-password" minlength="12" maxlength="128" required :disabled="saving" /></label><label v-if="form.role==='Student'">Mã sinh viên<input v-model.trim="form.studentCode" maxlength="40" required :disabled="saving" /></label><label v-if="form.role==='Student'">Khoa<input v-model.trim="form.faculty" maxlength="200" :disabled="saving" /></label><label v-else>Chuyên môn<input v-model.trim="form.specialty" maxlength="300" :disabled="saving" /></label></template>
+<template v-if="mode==='password'"><p>Đặt mật khẩu mới cho <strong>{{target?.fullName}}</strong> ({{target?.email}}). Các phiên đăng nhập trước đó sẽ hết hiệu lực.</p><label>Mật khẩu mới<input v-model="password" type="password" minlength="12" maxlength="128" autocomplete="new-password" required :disabled="saving" /></label><label>Nhập lại mật khẩu<input v-model="confirmation" type="password" minlength="12" maxlength="128" autocomplete="new-password" required :disabled="saving" /></label></template>
+<p v-if="mode==='status'">{{target?.isActive?'Vô hiệu hóa':'Kích hoạt lại'}} tài khoản <strong>{{target?.fullName}}</strong> ({{target?.email}})? {{target?.isActive?'Tài khoản sẽ không đăng nhập được; các phiên cũ bị thu hồi.':'Tài khoản có thể đăng nhập lại bằng mật khẩu hiện tại.'}}</p>
+<template v-if="mode==='import'"><p>Nhập tối đa 100 sinh viên từ file .xlsx, tối đa 1 MB. Mỗi sinh viên được tạo một tài khoản mới; không ghi đè tài khoản đã có.</p><button class="aw-button" type="button" :disabled="saving" @click="template">Tải mẫu Excel</button><label>Danh sách sinh viên<input type="file" accept=".xlsx" required :disabled="saving" @change="fileChange" /></label><label>Mật khẩu ban đầu cho đợt nhập<input v-model="password" type="password" minlength="12" maxlength="128" autocomplete="new-password" required :disabled="saving" /></label><p class="aw-footnote">Điền các cột Họ tên, Email, Mã sinh viên và Khoa. Định dạng mã sinh viên là văn bản để giữ số 0 ở đầu. Nếu có dòng lỗi, toàn bộ file chưa được nhập.</p></template>
+<footer class="aw-form-footer"><button class="aw-button" type="button" :disabled="saving" @click="close">Hủy</button><button class="aw-button primary" type="submit" :disabled="saving">{{saving?'Đang xử lý…':mode==='import'?'Nhập danh sách':mode==='status'?'Xác nhận':mode==='password'?'Đặt lại mật khẩu':'Lưu tài khoản'}}</button></footer></form></AdminDialog>
+</section></template>

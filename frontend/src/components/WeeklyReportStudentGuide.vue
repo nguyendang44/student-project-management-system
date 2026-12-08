@@ -65,6 +65,11 @@ const templateUrl = import.meta.env.BASE_URL + 'templates/mau-bao-cao-tuan.docx'
 .guide-heading { display:flex; justify-content:space-between; align-items:start; flex-wrap:wrap; gap:.75rem; }
 h4 { margin:0 0 .4rem; color:#25354d; } p,li { font-size:.88rem; line-height:1.65; color:#475569; } p { margin:.4rem 0; }
 .guide-heading > div { flex:1; min-width:220px; }.template-download { display:inline-flex; align-items:center; justify-content:center; padding:.65rem .9rem; border:1px solid #2452b8; border-radius:7px; background:#2452b8; color:#fff; font-size:.88rem; font-weight:600; text-decoration:none; }
+/* The workspace's general anchor color must not recolor this filled download link. */
+.student-report-guide .guide-heading > a.template-download,
+.student-report-guide .guide-heading > a.template-download:visited { color:#fff; background:#2452b8; border-color:#2452b8; text-decoration:none; }
+.student-report-guide .guide-heading > a.template-download:hover { color:#fff; background:#1e4294; border-color:#1e4294; }
+.student-report-guide .guide-heading > a.template-download:focus-visible { color:#fff; outline:3px solid #93b4fb; outline-offset:3px; }
 .essentials { padding-left:1.25rem; margin:.8rem 0; }.essentials li { margin:.25rem 0; }
 details { border-top:1px solid #dce5f2; padding:.65rem 0; } summary { cursor:pointer; font-weight:600; font-size:.9rem; color:#334c70; }
 details ol,details ul { padding-left:1.4rem; }details li { margin:.45rem 0; }.formula { padding:.65rem; border-radius:6px; background:#eef3fb; color:#243b64; overflow-wrap:anywhere; }

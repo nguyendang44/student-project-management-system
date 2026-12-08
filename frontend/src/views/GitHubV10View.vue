@@ -1,8 +1,9 @@
 <script setup lang="ts">
+import AppIcon from '../components/AppIcon.vue'
 import ListSearch from '../components/ListSearch.vue'
 import { useListSearch } from '../composables/useListSearch'
 defineProps<{ moduleId?: string }>()
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { HttpError } from '../api/client'
 import { projectProgressApi, type ProjectV07 } from '../features/progress/projectProgress.api'
@@ -26,6 +27,8 @@ const busy = integration?.writeBusy ?? ref(false)
 const loadingCommits = ref(false)
 const error = ref('')
 const message = ref('')
+let disposed = false, commitSequence = 0
+const canAnalyze = computed(() => auth.role === 'Lecturer' || auth.role === 'Admin')
 const isStudent = computed(() => auth.role === 'Student')
 const activeProject = computed(() => projects.value.find(p => p.id === projectId.value))
 const activeLink = computed(() => links.value.find(link => link.id === activeLinkId.value))
@@ -82,12 +85,12 @@ async function link() {
     await githubApi.link(projectId.value, repositoryUrl.value.trim())
     repositoryUrl.value = ''
     await loadRepositories()
-    message.value = 'Đã liên kết repository GitHub với Project.'
+    message.value = 'Đã liên kết repository GitHub với đồ án.'
   } catch (e) { error.value = errorMessage(e) }
   finally { busy.value = false }
 }
 async function removeLink(link: GithubRepositoryLink) {
-  if (!isStudent.value || busy.value || !window.confirm(`Gỡ liên kết ${link.repositoryUrl} khỏi Project?`)) return
+  if (!isStudent.value || busy.value || !window.confirm(`Gỡ liên kết ${link.repositoryUrl} khỏi đồ án?`)) return
   busy.value = true
   error.value = ''; message.value = ''
   try {
@@ -99,6 +102,7 @@ async function removeLink(link: GithubRepositoryLink) {
 }
 async function showCommits(link: GithubRepositoryLink) {
   if (loadingCommits.value) return
+  const version = ++commitSequence, project = projectId.value
   activeLinkId.value = link.id
   loadingCommits.value = true
   commits.value = []
@@ -106,13 +110,15 @@ async function showCommits(link: GithubRepositoryLink) {
   error.value = ''
   try {
     const [recent, foundBranches] = await Promise.all([githubApi.commits(link.id), githubApi.branches(link.id)])
+    if (disposed || version !== commitSequence || projectId.value !== project) return
     commits.value = recent.items
     branches.value = foundBranches.items
   }
-  catch (e) { error.value = errorMessage(e) }
-  finally { loadingCommits.value = false }
+  catch (e) { if (!disposed && version === commitSequence) error.value = errorMessage(e) }
+  finally { if (version === commitSequence) loadingCommits.value = false }
 }
 watch(projectId, () => {
+  commitSequence++; loadingCommits.value = false
   activeLinkId.value = ''; commits.value = []; branches.value = []; error.value = ''; message.value = ''
   if (!integration) void loadRepositories()
 })
@@ -120,6 +126,7 @@ watch(() => route.query.projectId, id => {
   if (typeof id === 'string' && projects.value.some(p => p.id === id)) projectId.value = id
 })
 onMounted(() => { if (!integration) void loadProjects() })
+onUnmounted(() => { disposed = true; commitSequence++ })
 
 const { listQuery, canSearch, filterList } = useListSearch(true)
 </script>
@@ -143,7 +150,7 @@ const { listQuery, canSearch, filterList } = useListSearch(true)
       <strong>{{ projects[0].topicTitle }}</strong>
       <span>{{ projects[0].lecturerName }}</span>
     </div>
-    <label v-else-if="projects.length" class="gh-label">Chọn Project
+    <label v-else-if="projects.length" class="gh-label">Chọn đồ án
       <select v-model="projectId" :disabled="busy || loading">
         <option v-for="p in projects" :key="p.id" :value="p.id">{{ p.topicTitle }} · {{ p.studentName }}</option>
       </select>
@@ -152,7 +159,7 @@ const { listQuery, canSearch, filterList } = useListSearch(true)
   </article>
 
   <article v-if="activeProject" class="panel gh-panel">
-    <h3>Repository của Project</h3><ListSearch v-if="canSearch" v-model="listQuery" :items="[...links, ...commits]" label="Tìm kiếm repository và commit" />
+    <div class="iw-heading"><h3>Repository của đồ án <span class="iw-count">{{ links.length }}</span></h3><button type="button" class="iw-button" :disabled="loading || busy || !projectId" @click="loadRepositories"><AppIcon name="automation" :size="16" />Làm mới</button></div><ListSearch v-if="canSearch" v-model="listQuery" :items="[...links, ...commits]" label="Tìm kiếm repository và commit" />
     <form v-if="isStudent" class="gh-add" @submit.prevent="link">
       <label class="gh-label" for="gh-url">URL GitHub repository (public)
         <input id="gh-url" v-model.trim="repositoryUrl" required type="url"
@@ -160,21 +167,22 @@ const { listQuery, canSearch, filterList } = useListSearch(true)
       </label>
       <button type="submit" class="action-primary" :disabled="busy || !repositoryUrl.trim()">{{ busy ? 'Đang xử lý…' : 'Liên kết repository' }}</button>
     </form>
-    <p v-else class="gh-muted">Giảng viên và Admin chỉ xem. Sinh viên sở hữu Project quản lý liên kết.</p>
-    <p class="gh-muted">Phiên bản này chỉ đọc repository public, không yêu cầu hoặc lưu mật khẩu, token GitHub.</p>
+    <p v-else class="gh-muted">Sinh viên quản lý liên kết · Giảng viên xem và phân tích.</p>
+    <p class="gh-muted">Chỉ hỗ trợ repository public. Không yêu cầu mật khẩu hoặc token GitHub.</p>
     <div class="table-scroller">
       <table class="gh-table">
-        <thead><tr><th>Repository</th><th>Branch mặc định</th><th>Cập nhật gần nhất</th><th>Thao tác</th></tr></thead>
+        <thead><tr><th>Repository</th><th>Nhánh mặc định</th><th>Commit gần nhất</th><th>Thao tác</th></tr></thead>
         <tbody>
           <tr v-for="r in filterList(links)" :key="r.id">
             <td>
               <a v-if="safeGithubLink(r.repositoryUrl)" :href="safeGithubLink(r.repositoryUrl)" target="_blank" rel="noopener noreferrer">{{ r.repositoryUrl.replace('https://github.com/', '') }}</a>
               <span v-else>{{ r.repositoryUrl }}</span>
             </td>
-            <td>{{ r.defaultBranch || 'Chưa có' }}</td>
+            <td><span class="iw-branch">{{ r.defaultBranch || 'Chưa có' }}</span></td>
             <td>{{ dateTime(r.lastCommitAt) }}</td>
             <td class="gh-actions">
               <button type="button" :disabled="busy || loadingCommits" @click="showCommits(r)">{{ activeLinkId === r.id ? 'Làm mới commit' : 'Xem commit' }}</button>
+              <RouterLink v-if="canAnalyze" class="iw-button primary" :to="{ path: '/git-progress', query: { projectId, repositoryId: r.id } }">Phân tích tiến độ →</RouterLink>
               <button v-if="isStudent" type="button" :disabled="busy" @click="removeLink(r)">Gỡ liên kết</button>
             </td>
           </tr>
@@ -184,6 +192,7 @@ const { listQuery, canSearch, filterList } = useListSearch(true)
     </div>
   </article>
 
+  <section v-if="canAnalyze && activeProject" class="iw-card iw-flow"><h3>Luồng làm việc</h3><div><span><AppIcon name="ai" />Xem mã nguồn</span><b aria-hidden="true">→</b><span><AppIcon name="gitprogress" />Phân tích Git</span><b aria-hidden="true">→</b><span><AppIcon name="reports" />Đối chiếu Word</span></div><p class="gh-muted">Chọn cùng đồ án và repository để giữ đúng phạm vi báo cáo.</p></section>
   <article v-if="activeLink" class="panel gh-panel">
     <h3>Hoạt động GitHub · {{ activeLink.repositoryUrl.replace('https://github.com/', '') }}</h3>
     <p class="gh-muted">Branch gần đây (tối đa 20): {{ branches.length ? branches.join(' · ') : 'Chưa có' }}</p>

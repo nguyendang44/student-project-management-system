@@ -9,6 +9,7 @@ import AppNavigation from './AppNavigation.vue'
 
 const route=useRoute(), router=useRouter(), auth=useAuthStore(), badge=useNotificationBadgeStore()
 const unreadV08=computed(()=>badge.unread??0)
+const pageTitle=computed(()=>route.path==='/dashboard'&&auth.role==='Admin'?'Tổng quan hệ thống':route.path==='/submissions'&&auth.role==='Lecturer'?'Kết quả sinh viên':String(route.meta.title||'Dashboard'))
 const roleNames={ Student:'Sinh viên',Lecturer:'Giảng viên',Admin:'Quản trị viên' }
 const roleLabel=computed(()=>auth.role ? roleNames[auth.role] : 'Tài khoản')
 const workspaceLabel=computed(()=>`Không gian ${roleLabel.value.toLocaleLowerCase('vi-VN')}`)
@@ -89,7 +90,7 @@ async function signOut() {
       <header class="sp-topbar">
         <div class="sp-page-heading">
           <button type="button" class="sp-icon-button sp-mobile-menu" aria-label="Mở menu điều hướng" aria-haspopup="dialog" aria-controls="app-mobile-navigation" @click="openMenu"><AppIcon name="menu" :size="22" /></button>
-          <div class="sp-page-titles"><div class="sp-breadcrumb"><RouterLink to="/dashboard" aria-label="Về Dashboard"><AppIcon name="home" :size="13" /></RouterLink><AppIcon name="chevron" :size="11" /><span>{{ workspaceLabel }}</span></div><h1 :title="String(route.meta.title || 'Dashboard')">{{ route.meta.title || 'Dashboard' }}</h1></div>
+          <div class="sp-page-titles"><div class="sp-breadcrumb"><RouterLink to="/dashboard" aria-label="Về Dashboard"><AppIcon name="home" :size="13" /></RouterLink><AppIcon name="chevron" :size="11" /><span>{{ workspaceLabel }}</span></div><h1 :title="pageTitle">{{ pageTitle }}</h1></div>
         </div>
         <div class="sp-topbar-actions">
           <RouterLink to="/notifications" class="sp-icon-button sp-notifications" :aria-label="unreadV08 ? `Thông báo, ${unreadV08} chưa đọc` : 'Thông báo'" title="Thông báo"><AppIcon name="notifications" :size="21" /><span v-if="unreadV08" class="sp-topbar-badge" aria-hidden="true">{{ unreadV08>99?'99+':unreadV08 }}</span></RouterLink>

@@ -28,14 +28,19 @@ const moduleRoutes: RouteRecordRaw[] = modules.map((mod): RouteRecordRaw => ['to
   : mod.id === 'gitprogress' ? () => import('../views/GitProgressV11View.vue')
     : mod.id === 'dashboard' ? () => import('../views/DashboardV08View.vue')
     : mod.id === 'notifications' ? () => import('../views/NotificationsV08View.vue')
+    : mod.id === 'reports' ? () => import('../views/ReportsView.vue')
+    : mod.id === 'periods' ? () => import('../views/RegistrationPeriodsView.vue')
+    : mod.id === 'statistics' ? () => import('../views/StatisticsView.vue')
     : mod.id === 'guidance' ? () => import('../views/GuidanceV08View.vue')
-    : ['milestones', 'progress', 'submissions', 'evaluations'].includes(mod.id)
+    : ['submissions', 'evaluations'].includes(mod.id) ? () => import('../views/MilestoneResultsView.vue')
+    : ['milestones', 'progress'].includes(mod.id)
     ? () => import('../views/ProjectProgressV07View.vue')
     : mod.id === 'users' ? () => import('../views/UsersView.vue')
     : mod.id === 'lecturers' ? () => import('../views/LecturerDirectoryView.vue')
-    : ['topics', 'proposals', 'topicregistrations', 'periods'].includes(mod.id) ? () => import('../views/TopicsManagementView.vue')
+    : mod.id === 'proposals' ? () => import('../views/ProposalArchiveView.vue')
+    : ['topics', 'topicregistrations', 'periods'].includes(mod.id) ? () => import('../views/TopicsManagementView.vue')
     : ['capacity', 'lecturerrequests', 'projects'].includes(mod.id) ? () => import('../views/LecturerSupervisionView.vue')
-    : mod.id === 'lecturerconfirmation' ? () => import('../views/LecturerSupervisionView.vue')
+    : mod.id === 'lecturerconfirmation' ? () => import('../views/LecturerConfirmationView.vue')
     : () => import('../views/ModuleView.vue'),
   props: { moduleId: mod.id },
   meta: { title: mod.title, allowedRoles: mod.roles },

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { optionalProjectHub } from '../features/projectHub/projectHub.context'
+import { dayText, percentText, sortMilestonePlan } from '../features/projectHub/projectHub.presentation'
 import ListSearch from '../components/ListSearch.vue'
 import { useListSearch } from '../composables/useListSearch'
 // v0.7.8: editable 8x6 Milestone templates.
@@ -18,8 +20,9 @@ const route = useRoute() // V0804_NOTIFICATION_LINKS
 const router = useRouter()
 const auth = useAuthStore()
 const role = computed(() => auth.role)
-const projects = ref<ProjectV07[]>([])
-const projectId = ref('')
+const hub = optionalProjectHub()
+const projects = hub?.projects ?? ref<ProjectV07[]>([])
+const projectId = hub?.projectId ?? ref('')
 const milestones = ref<MilestoneV07[]>([])
 const selectedId = ref('')
 let milestoneLoadSequence = 0,historyLoadSequence = 0,lastMilestoneProject = ''
@@ -29,6 +32,8 @@ const assessmentError = ref('')
 let assessmentRequest: AbortController | undefined
 const loading = ref(false)
 const saving = ref(false)
+const criterionBusy = ref(false), criterionDirty = ref(false)
+const workBusy = computed(() => saving.value || criterionBusy.value)
 const error = ref('')
 const success = ref('')
 const editing = ref(false)
@@ -91,7 +96,7 @@ async function refreshCriterionProgress() {
   await Promise.allSettled([
     loadAssessmentSummary(),
     projectProgressApi.milestones(id).then(items => {
-      if (id === projectId.value) milestones.value = sortMilestonesForDisplay(items)
+      if (id === projectId.value) milestones.value = hub ? sortMilestonePlan(items) : sortMilestonesForDisplay(items)
     }),
   ])
 }
@@ -108,12 +113,13 @@ const deadlineDate = (date: string) => {
 const readableDeadline = (date: string) => new Intl.DateTimeFormat('vi-VN', {
   timeZone:'Asia/Ho_Chi_Minh', day:'2-digit', month:'2-digit', year:'numeric'
 }).format(new Date(date))
-const readableDate = (date: string) => new Date(date).toLocaleString('vi-VN', { day:'2-digit', month:'2-digit', year:'numeric', hour:'2-digit', minute:'2-digit', hour12:false, hourCycle:'h23' })
+const readableDate = (date: string) => new Date(date).toLocaleString('vi-VN', { timeZone:'Asia/Ho_Chi_Minh', day:'2-digit', month:'2-digit', year:'numeric', hour:'2-digit', minute:'2-digit', hour12:false, hourCycle:'h23' })
 const statusName = (status: string) => ({PENDING:'Chưa bắt đầu', IN_PROGRESS:'Đang thực hiện', SUBMITTED:'Chờ giảng viên duyệt', REVISION_REQUIRED:'Cần chỉnh sửa', APPROVED:'Đã duyệt', OVERDUE:'Quá hạn', REGISTERED:'Đã đăng ký',COMPLETED:'Hoàn thành',CANCELLED:'Đã hủy'}[status] || status)
 async function loadProjects() {
   loading.value = true; error.value = ''
   try {
-    projects.value = await projectProgressApi.projects()
+    if (hub) await hub.refresh()
+    else projects.value = await projectProgressApi.projects()
     const incoming = typeof route.query.projectId === 'string' ? route.query.projectId : ''
     if (!projects.value.some(p => p.id === projectId.value)) projectId.value = projects.value.some(p => p.id === incoming) ? incoming : (projects.value[0]?.id || '')
     await loadMilestones()
@@ -133,7 +139,7 @@ async function loadMilestones() {
   try {
     const rows = await projectProgressApi.milestones(id)
     if (id !== projectId.value || sequence !== milestoneLoadSequence) return
-    milestones.value = sortMilestonesForDisplay(rows)
+    milestones.value = hub ? sortMilestonePlan(rows) : sortMilestonesForDisplay(rows)
     const requestedMilestone = typeof route.query.milestoneId === 'string' ? route.query.milestoneId : ''
     if (requestedMilestone && milestones.value.some(x => x.id === requestedMilestone)) selectedId.value = requestedMilestone
     else if (!milestones.value.some(x => x.id === selectedId.value)) selectedId.value = milestones.value[0]?.id || ''
@@ -246,7 +252,7 @@ function review(isApproved: boolean) {
   void run(() => projectProgressApi.review(selectedId.value,isApproved,feedback.value), isApproved ? 'Đã phê duyệt Milestone.' : 'Đã gửi yêu cầu chỉnh sửa.')
 }
 function syncHubProject() {
-  if (!props.embedded || route.path !== '/project-hub' || route.query.tab !== props.moduleId || !projectId.value || route.query.projectId === projectId.value) return
+  if (hub || !props.embedded || route.path !== '/project-hub' || route.query.tab !== props.moduleId || !projectId.value || route.query.projectId === projectId.value) return
   void router.replace({ path:route.path,query:{ ...route.query,projectId:projectId.value,milestoneId:undefined },hash:route.hash })
 }
 function syncHubMilestone() {
@@ -266,7 +272,7 @@ let warningTimer: ReturnType<typeof setInterval> | undefined
 let activatedBefore = false
 function startWarningTimer() { if (!warningTimer) warningTimer = setInterval(() => { if (projectId.value) void loadAssessmentSummary() },60000) }
 function stopWarningTimer() { if (warningTimer) clearInterval(warningTimer); warningTimer = undefined }
-onMounted(() => { void loadProjects(); if (!props.embedded) startWarningTimer() })
+onMounted(() => { if (hub) void loadMilestones(); else void loadProjects(); if (hub || !props.embedded) startWarningTimer() })
 onActivated(() => {
   if (!props.embedded) return
   startWarningTimer()
@@ -278,7 +284,9 @@ onActivated(() => {
   activatedBefore = true
 })
 onDeactivated(() => { if (props.embedded) { stopWarningTimer(); assessmentRequest?.abort() } })
-onUnmounted(() => { stopWarningTimer(); milestoneLoadSequence++; historyLoadSequence++ })
+watch(workBusy, value => { if (hub) hub.busy.value = value }, { flush:'sync' })
+watch([showMilestoneForm,projectDeadlineEditing,criterionDirty], ([form,dates,criteria]) => { if (hub) hub.dirty.value = form || dates || criteria })
+onUnmounted(() => { if (hub) { hub.busy.value = false; hub.dirty.value = false }; stopWarningTimer(); milestoneLoadSequence++; historyLoadSequence++ })
 
 const { listQuery, canSearch, filterList } = useListSearch(true)
 const { listQuery: historyQuery, filterList: filterHistory } = useListSearch(true)
@@ -293,16 +301,16 @@ const { listQuery: historyQuery, filterList: filterHistory } = useListSearch(tru
   <p v-if="error" class="v07-notice v07-error" role="alert">{{error}}</p>
   <p v-if="success" class="v07-notice v07-success" role="status">{{success}}</p>
 
-  <article class="panel v07-block">
+  <article class="panel v07-block ph-project-meta">
     <!-- V076_STUDENT_SINGLE_PROJECT_AUTO_SELECT -->
-    <h3>{{role === 'Student' && projects.length === 1 ? 'Project của bạn' : 'Chọn Project'}}</h3>
+    <h3 v-if="!hub">{{role === 'Student' && projects.length === 1 ? 'Đồ án của bạn' : 'Chọn đồ án'}}</h3>
     <p v-if="loading">Đang tải dữ liệu…</p>
-    <p v-else-if="role === 'Student' && projects.length === 1" class="v07-single-project">
+    <p v-else-if="!hub && role === 'Student' && projects.length === 1" class="v07-single-project">
       <strong>{{projects[0].topicTitle}}</strong> · {{projects[0].studentName}} · {{projects[0].lecturerName}}
     </p>
-    <label v-else>Project của {{role === 'Student' ? 'bạn' : role === 'Lecturer' ? 'sinh viên bạn hướng dẫn' : 'hệ thống'}}
-      <select v-model="projectId" :disabled="saving">
-        <option v-if="!projects.length" value="">Chưa có Project</option>
+    <label v-else-if="!hub">Đồ án của {{role === 'Student' ? 'bạn' : role === 'Lecturer' ? 'sinh viên bạn hướng dẫn' : 'hệ thống'}}
+      <select v-model="projectId" :disabled="workBusy">
+        <option v-if="!projects.length" value="">Chưa có đồ án</option>
         <option v-for="p in projects" :key="p.id" :value="p.id">{{p.topicTitle}} · {{p.studentName}} · {{p.lecturerName}}</option>
       </select>
     </label>
@@ -311,19 +319,19 @@ const { listQuery: historyQuery, filterList: filterHistory } = useListSearch(tru
       <span>Ngày bắt đầu · <strong>{{selectedProject.startAt ? readableDeadline(selectedProject.startAt) : 'Chưa đặt'}}</strong></span>
       <span>Ngày kết thúc toàn dự án · <strong>{{selectedProject.deadlineAt ? readableDeadline(selectedProject.deadlineAt) : 'Chưa đặt'}}</strong></span>
       <span>Milestone đã duyệt: <strong>{{selectedProject.approvedCount}}/{{selectedProject.milestoneCount}}</strong></span>
-      <span v-if="!isMilestonesPage">Tiến độ được tính: <strong>{{assessmentSummary?.confirmedPercent ?? selectedProject.percentComplete}}%</strong></span>
+      <span v-if="!isMilestonesPage">Tiến độ được tính: <strong>{{assessmentSummary ? (assessmentSummary.confirmedPercent == null ? 'Chưa có kế hoạch được xác nhận' : percentText(assessmentSummary.confirmedPercent)) : assessmentError ? 'Chưa tải được' : 'Đang tải…'}}</strong></span>
     </div>
     <p v-if="assessmentSummary?.deadlineWarning" class="deadline-warning" :class="'deadline-' + assessmentSummary.deadlineWarning.level" role="status">
       <strong>Cảnh báo toàn dự án:</strong> {{ assessmentSummary.deadlineWarning.message }}
     </p>
     <template v-if="selectedProject && role === 'Lecturer' && canWork">
-      <button v-if="!projectDeadlineEditing" type="button" :disabled="saving" @click="editProjectDeadline">Đặt hoặc sửa lịch toàn dự án</button>
+      <button v-if="!projectDeadlineEditing" type="button" :disabled="workBusy" @click="editProjectDeadline">Đặt hoặc sửa lịch toàn dự án</button>
       <form v-else class="v07-form" @submit.prevent="saveProjectDeadline">
-        <label>Ngày bắt đầu <input v-model="projectStartDraft" type="date" :max="projectDeadlineDraft || undefined" :disabled="saving" required /></label>
-        <label>Ngày kết thúc <input v-model="projectDeadlineDraft" type="date" :min="projectStartDraft || undefined" :disabled="saving" required /></label>
+        <label>Ngày bắt đầu <input v-model="projectStartDraft" type="date" :max="projectDeadlineDraft || undefined" :disabled="workBusy" required /></label>
+        <label>Ngày kết thúc <input v-model="projectDeadlineDraft" type="date" :min="projectStartDraft || undefined" :disabled="workBusy" required /></label>
         <div class="v07-actions">
-          <button type="submit" :disabled="saving">Lưu lịch dự án</button>
-          <button type="button" :disabled="saving" @click="projectDeadlineEditing = false">Hủy</button>
+          <button type="submit" :disabled="workBusy">Lưu lịch dự án</button>
+          <button type="button" :disabled="workBusy" @click="projectDeadlineEditing = false">Hủy</button>
         </div>
       </form>
     </template>
@@ -332,8 +340,8 @@ const { listQuery: historyQuery, filterList: filterHistory } = useListSearch(tru
   <!-- Milestone catalogue and plan approvals, without progress/submission forms. -->
   <article v-if="selectedProject && isMilestonesPage" class="panel v07-block">
     <div class="v07-head">
-      <h3>Milestones của Project</h3>
-      <button v-if="['Lecturer','Student'].includes(role || '') && canAddMilestone" type="button" @click="newMilestone">{{role === 'Student' ? '+ Đề xuất Milestone' : '+ Tạo Milestone'}}</button>
+      <h3>Kế hoạch Milestone</h3>
+      <button v-if="['Lecturer','Student'].includes(role || '') && canAddMilestone" type="button" class="ph-primary" :disabled="workBusy" @click="newMilestone">{{role === 'Student' ? '+ Đề xuất Milestone' : '+ Tạo Milestone'}}</button>
       <button v-if="['Lecturer','Student'].includes(role || '') && canAddMilestone" type="button" @click="showTemplatePlanner = !showTemplatePlanner; showMilestoneForm = false">{{role === 'Student' ? '+ Đề xuất theo mẫu' : '+ Tạo từ mẫu'}}</button>
     </div>
     <p v-if="assessmentError" class="v07-muted" role="alert">Chưa tải được tiến độ xác nhận · {{ assessmentError }}</p>
@@ -343,16 +351,17 @@ const { listQuery: historyQuery, filterList: filterHistory } = useListSearch(tru
       <span v-if="assessmentSummary.proposedPercent !== null">Bằng chứng AI tích lũy · <strong>{{assessmentSummary.proposedPercent}}%</strong> · Đã đối chiếu {{assessmentSummary.proposed}}/{{assessmentSummary.tracked}} mốc</span>
     </div>
     <ListSearch v-if="canSearch" v-model="listQuery" :items="milestones" label="Tìm kiếm Milestone" /><div class="table-scroller"><table class="v07-table">
-      <thead><tr><th>Milestone</th><th>Bằng chứng AI</th><th>Tiến độ được tính</th><th>Trạng thái</th><th>Thao tác</th></tr></thead>
+      <thead><tr><th>Milestone</th><th>Hạn hoàn thành</th><th>Bằng chứng AI <span title="Tỷ lệ trọng số có bằng chứng AI; chưa có dữ liệu được hiển thị bằng dấu gạch.">ⓘ</span></th><th>Tiến độ được tính</th><th>Trạng thái</th><th>Thao tác</th></tr></thead>
       <tbody>
-        <tr v-for="m in filterList(milestones)" :key="m.id">
-          <td><strong>{{m.title}}</strong><p class="v07-muted">{{m.description}}</p></td>
+        <tr v-for="m in filterList(milestones)" :key="m.id" :class="{ selected:selectedId === m.id }">
+          <td><strong>{{m.title}}</strong><p class="v07-muted ph-clamp">{{m.description}}</p></td>
+          <td>{{ dayText(m.deadlineAt) }}</td>
           <td>{{assessmentRows.get(m.id)?.proposedPercent == null ? '—' : assessmentRows.get(m.id)?.proposedPercent + '%'}}</td>
-          <td>{{assessmentRows.has(m.id) ? assessmentRows.get(m.id)?.confirmedPercent + '%' : '—'}}</td>
-          <td><span v-if="m.proposalStatus !== 'CONFIRMED'">{{proposalStatusName(m.proposalStatus)}}</span><span v-else>{{statusName(m.status)}}</span><strong v-if="m.isOverdue" class="v07-late"> · Quá hạn</strong></td>
-          <td><button type="button" :disabled="saving" @click="selectedId = m.id">{{selectedId === m.id ? 'Đang xem' : 'Chi tiết'}}</button></td>
+          <td><div v-if="assessmentRows.has(m.id)" class="ph-progress-line"><div class="ph-track"><span :style="{width:assessmentRows.get(m.id)?.confirmedPercent+'%'}" /></div>{{ percentText(assessmentRows.get(m.id)?.confirmedPercent) }}</div><span v-else>—</span></td>
+          <td><span class="ph-badge" :class="m.isOverdue && m.status !== 'APPROVED' ? 'danger' : m.proposalStatus !== 'CONFIRMED' ? 'warning' : m.status"><template v-if="m.proposalStatus !== 'CONFIRMED'">{{proposalStatusName(m.proposalStatus)}}</template><template v-else>{{statusName(m.status)}}</template></span><strong v-if="m.isOverdue" class="v07-late"> · Quá hạn</strong></td>
+          <td><button type="button" :disabled="workBusy" @click="selectedId = m.id">{{selectedId === m.id ? 'Đang xem' : 'Chi tiết'}}</button></td>
         </tr>
-        <tr v-if="!milestones.length"><td colspan="5" class="empty-cell">Chưa có Milestone. Giảng viên có thể tạo mốc hoặc sinh viên đề xuất kế hoạch mới.</td></tr>
+        <tr v-if="!milestones.length"><td colspan="6" class="empty-cell">Chưa có Milestone. Giảng viên có thể tạo mốc hoặc sinh viên đề xuất kế hoạch mới.</td></tr>
       </tbody>
     </table></div>
     <MilestoneTemplatePlanner v-if="showTemplatePlanner && canAddMilestone && ['Lecturer','Student'].includes(role || '')"
@@ -365,17 +374,17 @@ const { listQuery: historyQuery, filterList: filterHistory } = useListSearch(tru
       <label>Mô tả <textarea v-model.trim="milestoneForm.description" maxlength="4000" rows="2" /></label>
       <label>Kết quả cần đạt <textarea v-model.trim="milestoneForm.expectedResult" maxlength="2000" rows="2" /></label>
       <div class="v07-actions">
-        <button :disabled="saving" type="submit">{{role === 'Student' ? (editing ? 'Sửa và gửi lại giảng viên' : 'Gửi kế hoạch cho giảng viên') : (editing ? 'Lưu Milestone' : 'Tạo Milestone')}}</button>
-        <button type="button" :disabled="saving" @click="showMilestoneForm = false">Hủy</button>
+        <button :disabled="workBusy" type="submit">{{role === 'Student' ? (editing ? 'Sửa và gửi lại giảng viên' : 'Gửi kế hoạch cho giảng viên') : (editing ? 'Lưu Milestone' : 'Tạo Milestone')}}</button>
+        <button type="button" :disabled="workBusy" @click="showMilestoneForm = false">Hủy</button>
       </div>
     </form>
   </article>
 
   <!-- Progress, submission and evaluation pages use one compact Milestone selector. -->
-  <article v-if="selectedProject && !isMilestonesPage" class="panel v07-block">
-    <h3>Chọn Milestone</h3>
-    <label>Milestone của Project
-      <select v-model="selectedId" :disabled="saving">
+  <article v-if="selectedProject && !isMilestonesPage" class="panel v07-block ph-milestone-select">
+    <h3 v-if="!hub">Chọn Milestone</h3>
+    <label>Milestone của đồ án
+      <select v-model="selectedId" :disabled="workBusy">
         <option v-if="!milestones.length" value="">Chưa có Milestone</option>
         <option v-for="m in milestones" :key="m.id" :value="m.id">{{m.title}} · {{m.proposalStatus !== 'CONFIRMED' ? proposalStatusName(m.proposalStatus) : statusName(m.status)}}</option>
       </select>
@@ -388,15 +397,16 @@ const { listQuery: historyQuery, filterList: filterHistory } = useListSearch(tru
 
   <!-- Milestone details and lecturer approval of a student-proposed plan. -->
   <article v-if="selected && isMilestonesPage" class="panel v07-block">
-    <div class="v07-head"><h3>Chi tiết: {{selected.title}}</h3>
+    <div class="v07-head"><h3>{{selected.title}}</h3>
       <button v-if="canLecturerEdit || canStudentEditProposal" type="button" @click="editMilestone">{{canStudentEditProposal ? 'Sửa kế hoạch và gửi lại' : 'Sửa thông tin mốc'}}</button>
     </div>
     <div class="v07-meta">
       <span><strong>Trạng thái:</strong> {{statusName(selected.status)}}</span>
     </div>
+    <p v-if="isMilestonesPage && selected.description" class="v07-muted">{{ selected.description }}</p>
     <p><strong>Kết quả cần đạt:</strong> {{selected.expectedResult || 'Chưa cập nhật'}}</p>
     <RouterLink :to="{ path: '/progress', query: { projectId, milestoneId: selected.id } }">
-      Mở đầu việc và bằng chứng trong Cập nhật tiến độ →
+      Mở đầu việc →
     </RouterLink>
     <p v-if="selected.proposedByStudent || selected.proposalStatus !== 'CONFIRMED'"><strong>Trạng thái kế hoạch:</strong> {{proposalStatusName(selected.proposalStatus)}}</p>
     <p v-if="selected.proposedByStudent && selected.proposalFeedback"><strong>Góp ý giảng viên:</strong> {{selected.proposalFeedback}}</p>
@@ -407,18 +417,18 @@ const { listQuery: historyQuery, filterList: filterHistory } = useListSearch(tru
       <p class="v07-muted">Mở Cập nhật tiến độ để xem các đầu việc trước khi xác nhận kế hoạch.</p>
       <label>Góp ý <textarea v-model.trim="proposalFeedback" rows="3" maxlength="2000" placeholder="Nhập nhận xét nếu yêu cầu sửa" /></label>
       <div class="v07-actions">
-        <button type="button" :disabled="saving" @click="reviewProposal(true)">Xác nhận và gửi sinh viên thực hiện</button>
-        <button type="button" :disabled="saving" @click="reviewProposal(false)">Yêu cầu sinh viên sửa kế hoạch</button>
+        <button type="button" :disabled="workBusy" @click="reviewProposal(true)">Xác nhận và gửi sinh viên thực hiện</button>
+        <button type="button" :disabled="workBusy" @click="reviewProposal(false)">Yêu cầu sinh viên sửa kế hoạch</button>
       </div>
     </form>
   </article>
 
   <!-- Progress-only page. -->
   <article v-if="selected && isProgressPage" class="panel v07-block">
-    <h3>Cập nhật tiến độ: {{selected.title}}</h3>
+    <h3 v-if="!hub">Cập nhật tiến độ: {{selected.title}}</h3>
     <p><strong>Kết quả cần đạt:</strong> {{selected.expectedResult || 'Chưa cập nhật'}}</p>
     <p v-if="assessmentError" role="alert" class="v07-muted">{{assessmentError}}</p>
-    <div v-if="assessmentRows.has(selected.id)" class="v07-meta">
+    <div v-if="!hub && assessmentRows.has(selected.id)" class="v07-meta">
       <span>Bằng chứng AI · <strong>{{assessmentRows.get(selected.id)?.proposedPercent == null ? 'Chưa đối chiếu' : assessmentRows.get(selected.id)?.proposedPercent + '%'}}</strong></span>
       <span>Tiến độ được tính · <strong>{{assessmentRows.get(selected.id)?.confirmedPercent}}%</strong></span>
     </div>
@@ -426,13 +436,13 @@ const { listQuery: historyQuery, filterList: filterHistory } = useListSearch(tru
       :can-check="(role === 'Student' || role === 'Lecturer') && !!canWork && selected.proposalStatus === 'CONFIRMED'"
       :can-plan="role === 'Lecturer' && !!canWork"
       :can-review="role === 'Lecturer' && !!canWork && selected.proposalStatus === 'CONFIRMED'"
-      @changed="refreshCriterionProgress" />
+      @busy="criterionBusy = $event" @dirty="criterionDirty = $event" @changed="refreshCriterionProgress" />
 
     <form v-if="canStudentUpdate" class="v07-form" @submit.prevent="submitProgress">
       <label>Hoàn thành (%) <input v-model.number="percent" type="number" min="0" max="100" required /></label>
       <label>Nội dung đã thực hiện <textarea v-model.trim="workDone" rows="3" maxlength="4000" required /></label>
       <label>Ghi chú <textarea v-model.trim="note" rows="2" maxlength="2000" /></label>
-      <button :disabled="saving" type="submit">Lưu tiến độ</button>
+      <button :disabled="workBusy" type="submit">Lưu tiến độ</button>
     </form>
     <p v-else class="v07-muted">{{role !== 'Student' ? 'Chỉ sinh viên phụ trách Project được cập nhật tiến độ.' : selected.proposalStatus !== 'CONFIRMED' ? 'Kế hoạch chưa được giảng viên xác nhận. Hãy hoàn tất tại mục Milestone trước.' : selected.status === 'SUBMITTED' ? 'Đã gửi kết quả, đang chờ giảng viên đánh giá.' : selected.status === 'APPROVED' ? 'Milestone đã được phê duyệt.' : 'Hiện chưa thể cập nhật tiến độ Milestone này.'}}</p>
     <h4>Lịch sử cập nhật tiến độ ({{history?.progress.length ?? 0}})</h4>
@@ -454,7 +464,7 @@ const { listQuery: historyQuery, filterList: filterHistory } = useListSearch(tru
     <form v-if="canStudentSubmit" class="v07-form" @submit.prevent="submitResult">
       <label>Tóm tắt kết quả <textarea v-model.trim="resultSummary" rows="3" maxlength="4000" required /></label>
       <label>Đường dẫn tài liệu / kết quả (nếu có) <input v-model.trim="documentReference" maxlength="1000" placeholder="URL hoặc tham chiếu tài liệu" /></label>
-      <button :disabled="saving" type="submit">{{selected.status === 'SUBMITTED' ? 'Nộp lại kết quả' : 'Nộp cho giảng viên'}}</button>
+      <button :disabled="workBusy" type="submit">{{selected.status === 'SUBMITTED' ? 'Nộp lại kết quả' : 'Nộp cho giảng viên'}}</button>
     </form>
     <p v-else class="v07-muted">{{role !== 'Student' ? 'Chỉ sinh viên phụ trách Project được nộp kết quả.' : selected.proposalStatus !== 'CONFIRMED' ? 'Kế hoạch chưa được xác nhận. Hãy hoàn tất tại mục Milestone trước.' : selected.status === 'APPROVED' ? 'Milestone đã được phê duyệt.' : 'Hiện chưa thể nộp kết quả cho Milestone này.'}}</p>
     <h4>Lịch sử bản nộp ({{history?.submissions.length ?? 0}})</h4>
@@ -481,8 +491,8 @@ const { listQuery: historyQuery, filterList: filterHistory } = useListSearch(tru
       <h4>Đánh giá kết quả sinh viên đã nộp</h4>
       <label>Nhận xét <textarea v-model.trim="feedback" rows="3" maxlength="4000" placeholder="Nhập nhận xét khi yêu cầu sửa" /></label>
       <div class="v07-actions">
-        <button type="button" :disabled="saving" @click="review(true)">Phê duyệt</button>
-        <button type="button" :disabled="saving" @click="review(false)">Yêu cầu chỉnh sửa</button>
+        <button type="button" :disabled="workBusy" @click="review(true)">Phê duyệt</button>
+        <button type="button" :disabled="workBusy" @click="review(false)">Yêu cầu chỉnh sửa</button>
       </div>
     </form>
     <p v-else class="v07-muted">{{role === 'Lecturer' ? 'Chỉ có thể đánh giá khi sinh viên đã nộp kết quả và Project đang hoạt động.' : 'Bạn có thể xem nhận xét của giảng viên tại đây.'}}</p>

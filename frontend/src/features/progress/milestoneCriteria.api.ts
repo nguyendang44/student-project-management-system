@@ -66,3 +66,9 @@ export const milestoneCriteriaApi = {
       method: 'POST', body: JSON.stringify({ isMet, proposalId, note }),
     }),
 }
+
+export type CriterionComment = { id: string; criterionId: string; actorName: string; text: string; createdAt: string }
+export const criterionCommentsApi = {
+  list: (id: string, signal: AbortSignal) => request<{ items: CriterionComment[] }>(`/v07/milestones/${id}/criterion-comments`, { signal }),
+  save: (id: string, criterionId: string, text: string, requestId: string) => request<CriterionComment>(`/v07/milestones/${id}/criteria/${criterionId}/comments`, { method:'POST', body:JSON.stringify({ text,requestId }) }),
+}

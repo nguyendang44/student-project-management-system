@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import AppIcon from '../components/AppIcon.vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 import GitHubV10View from './GitHubV10View.vue'
@@ -16,6 +17,7 @@ const { projects, projectId, project, loading, writeBusy, error } = context
 const active = computed<IntegrationTab>(() => visibleTabs.value.some(t => t.id === route.query.tab)
   ? route.query.tab as IntegrationTab : isStudent.value ? 'repositories' : 'analysis')
 const component = computed(() => ({ repositories: GitHubV10View, analysis: CodeAnalysisV11View, weekly: WeeklyReportsView, history: WeeklyReportsView })[active.value])
+const tabIcons: Record<IntegrationTab, string> = { repositories: 'ai', analysis: 'gitprogress', weekly: 'reports', history: 'audit' }
 const tabButtons = ref<HTMLButtonElement[]>([])
 function select(id: IntegrationTab) {
   if (visibleTabs.value.some(t => t.id === id) && active.value !== id) void router.push({ path: '/ai-analysis', query: { ...route.query,
@@ -39,14 +41,14 @@ watch([isStudent, () => route.query.tab], () => {
   <section class="integration-hub">
     <header class="hub-heading">
       <h2>GitHub và báo cáo</h2>
-      <p>{{ isStudent ? 'Liên kết repository, nộp báo cáo tuần và xem lịch sử của cùng một đồ án.' : 'Liên kết repository, xem phân tích AI, báo cáo tuần và lịch sử của cùng một đồ án.' }}</p>
+      <p>{{ isStudent ? 'Liên kết repository, nộp báo cáo tuần và xem lịch sử của cùng một đồ án.' : 'Theo dõi mã nguồn, đối chiếu báo cáo và xem lại kết quả của cùng một đồ án.' }}</p>
     </header>
     <div class="hub-tabs" :class="{ 'student-tabs': isStudent }" role="tablist" aria-label="GitHub và báo cáo" aria-orientation="horizontal">
       <button v-for="(tab, index) in visibleTabs" :id="`hub-tab-${tab.id}`" :key="tab.id"
         ref="tabButtons" type="button" role="tab" :aria-selected="active === tab.id"
         :aria-controls="`hub-panel-${tab.id}`" :tabindex="active === tab.id ? 0 : -1"
         :class="{ active: active === tab.id }" @click="select(tab.id)" @keydown="keydown($event, index)">
-        <span class="tab-number" aria-hidden="true">{{ index + 1 }}</span>{{ tab.label }}
+        <AppIcon :name="tabIcons[tab.id]" :size="20" /><span>{{ index + 1 }} {{ tab.label }}</span>
       </button>
     </div>
     <section class="hub-project">
@@ -84,3 +86,5 @@ watch([isStudent, () => route.query.tab], () => {
 .hub-tabs button:focus-visible, select:focus-visible { outline: 3px solid #93b4fb; outline-offset: 2px; }
 @media (max-width: 650px) { .hub-tabs.student-tabs { grid-template-columns: repeat(3, minmax(0, 1fr)); } .hub-tabs { grid-template-columns: repeat(4, minmax(0, 1fr)); } .hub-tabs button { padding: .65rem .3rem; min-height: 54px; font-size: .8rem; line-height: 1.4; white-space: normal; } .tab-number { display: none; } .hub-project p span { display: block; margin: .35rem 0 0; } }
 </style>
+
+<style src="../styles/integrationWorkspace.css"></style>

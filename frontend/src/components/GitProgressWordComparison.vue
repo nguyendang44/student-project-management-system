@@ -1,12 +1,20 @@
 <script setup lang="ts">
 import { incompleteGit, WORD_GIT_SCOPE_WARNING } from '../features/gitProgress/gitProgress.coverage'
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { nextTick, computed, onUnmounted, ref, watch } from 'vue'
 import { gitProgressApi, type GitProgressRun, type WordComparisonResult, type WordFunctionSelection } from '../features/gitProgress/gitProgress.api'
+import WordComparisonLecturerNote from './WordComparisonLecturerNote.vue'
 import WordComparisonResultView from './WordComparisonResultView.vue'
 import { wordComparisonHistoryApi, type SavedWordComparison } from '../features/integration/wordComparisonHistory.api'
 import { compareFunctions, validateWordFunctions, WORD_FILE_BYTES } from '../features/gitProgress/gitProgress.wordComparison'
 const props = defineProps<{ report: GitProgressRun | null; sourceFile?: File | null; weeklyReportId?: string }>()
-const emit = defineEmits<{ saved: [SavedWordComparison]; 'busy-change': [boolean] }>()
+const emit = defineEmits<{ saved: [SavedWordComparison]; 'busy-change': [boolean]; 'choose-submission': []; 'clear-source': []; 'notes-saved': [] }>()
+const localInput = ref<HTMLInputElement>()
+const noteSaving = ref(false)
+async function chooseAnother() {
+  if (busy.value || saving.value || noteSaving.value) return
+  if (props.sourceFile) { emit('clear-source'); await nextTick() }
+  localInput.value?.click()
+}
 const resultSelection = ref<WordFunctionSelection | null>(null)
 const saved = ref<SavedWordComparison | null>(null), saving = ref(false), saveError = ref('')
 const pendingSave = ref<{ selectionToken: string; receipts: string[] } | null>(null)
@@ -16,7 +24,7 @@ const result = ref<WordComparisonResult | null>(null), error = ref('')
 const phase = ref<'idle' | 'identifying' | 'comparing' | 'done' | 'failed' | 'cancelled'>('idle')
 const completed = ref(0), total = ref(0)
 const busy = computed(() => phase.value === 'identifying' || phase.value === 'comparing')
-watch(() => busy.value || saving.value, value => emit('busy-change', value), { immediate: true, flush: 'sync' })
+watch(() => busy.value || saving.value || noteSaving.value, value => emit('busy-change', value), { immediate: true, flush: 'sync' })
 const selected = computed(() => props.report?.status === 'COMPLETED' ? props.report : null)
 const progressPercent = computed(() => total.value ? Math.floor(completed.value * 100 / total.value) : 0)
 const warnings = computed(() => (automatic.value?.document.warnings ?? []).filter(w => typeof w === 'string' && w.trim()))
@@ -32,10 +40,12 @@ function clear() {
 }
 function selectFile(event: Event) {
   const value = (event.target as HTMLInputElement).files?.item(0) ?? null
-  clear(); file.value = value
+  ;(event.target as HTMLInputElement).value = ''
+  clear(); if (value && (!/\.docx$/i.test(value.name) || !value.size || value.size > WORD_FILE_BYTES)) { error.value = 'Chọn file Word .docx có nội dung, tối đa 10 MB.'; return }
+  file.value = value
 }
 async function compareWholeWord() {
-  if (!selected.value || !file.value || busy.value || saving.value) return
+  if (!selected.value || !file.value || busy.value || saving.value || noteSaving.value) return
   if (!/\.docx$/i.test(file.value.name) || !file.value.size || file.value.size > WORD_FILE_BYTES) {
     error.value = 'Chọn file Word .docx có nội dung, tối đa 10 MB.'; return
   }
@@ -95,26 +105,27 @@ onUnmounted(() => { generation++; cancel(); emit('busy-change', false) })
 
 <template>
   <section class="word-panel" aria-labelledby="word-heading">
-    <h3 id="word-heading">Đối chiếu báo cáo Word</h3>
+    <div class="iw-heading"><div><h3 id="word-heading">Đối chiếu báo cáo Word</h3><p class="word-hint">Chọn file Word và nguồn Git để kiểm tra bằng chứng.</p></div><ol class="iw-word-steps" aria-label="Các bước đối chiếu"><li :class="{ active: !file }"><b>1</b> Chọn Word</li><li :class="{ active: !!file && !selected }"><b>2</b> Chọn báo cáo Git</li><li :class="{ active: !!file && !!selected }"><b>3</b> Đối chiếu</li></ol></div>
     <p v-if="selected && incompleteGit(report)" role="status" class="word-scope-warning">{{ WORD_GIT_SCOPE_WARNING }}</p>
-    <p v-if="!report">Chọn báo cáo Git ở phần chức năng để đối chiếu.</p>
-    <p v-else-if="!selected">Báo cáo Git đang chờ hoặc đang chạy. Hãy đợi lượt xử lý kết thúc để đối chiếu.</p>
-    <p v-else class="word-hint">Cặp commit đang dùng · {{ selected.baseSha.slice(0, 8) }} → {{ selected.headSha.slice(0, 8) }}</p>
-    <form v-if="selected" :key="selected.id" class="word-form" @submit.prevent="compareWholeWord">
-      <label v-if="!sourceFile" class="word-field">Báo cáo Word (.docx, tối đa 10 MB)
-        <input type="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" :disabled="busy || saving" @change="selectFile">
-      </label>
-      <p v-if="!sourceFile && file" class="word-hint">File đang chọn: <strong>{{ file.name }}</strong></p>
-      <p v-if="sourceFile" class="word-hint">File đã lưu: <strong>{{ sourceFile.name }}</strong></p>
-      <button type="submit" class="word-submit" :disabled="!file || busy || saving">{{ phase === 'identifying' ? 'AI đang đọc Word…' : 'Đối chiếu toàn bộ Word với Git' }}</button>
+    <p v-if="!report" class="word-hint">Chọn báo cáo Git đã lưu để đối chiếu. Bạn có thể chọn Word trước.</p>
+    <p v-else-if="!selected" class="word-hint">Báo cáo Git đang chờ hoặc đang chạy. Hãy đợi lượt xử lý kết thúc để đối chiếu.</p>
+    <form class="word-form iw-compare-form" @submit.prevent="compareWholeWord">
+      <div class="iw-word-source"><span class="iw-word-icon" aria-hidden="true">W</span><div class="iw-file-meta"><strong>{{ file?.name || 'Chưa chọn báo cáo Word' }}</strong><span class="iw-source-badge">{{ weeklyReportId ? 'Bản nộp của sinh viên' : 'File chọn để đối chiếu' }}</span><small>{{ file ? `${(file.size / 1024).toFixed(0)} KB` : '.docx · tối đa 10 MB' }}</small></div>
+        <input v-if="!sourceFile" ref="localInput" type="file" class="iw-native-file" aria-label="Chọn báo cáo Word để đối chiếu" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" :disabled="busy || saving || noteSaving" @change="selectFile" />
+        <div class="iw-actions"><button type="button" :disabled="busy || saving || noteSaving" @click="chooseAnother">{{ file ? 'Chọn file khác' : 'Chọn Word' }}</button><button type="button" :disabled="busy || saving || noteSaving" @click="emit('choose-submission')">Chọn từ bản nộp</button></div>
+      </div>
+      <slot name="git-source" />
+      <p v-if="selected" class="word-hint iw-current-git"><span class="iw-state" :class="{ incomplete: incompleteGit(report) }">{{ incompleteGit(report) ? 'Phạm vi Git chưa đầy đủ' : 'Phân tích Git đã hoàn tất' }}</span>{{ selected.baseSha.slice(0, 8) }} → {{ selected.headSha.slice(0, 8) }}</p>
+      <button type="submit" class="word-submit" :disabled="!selected || !file || busy || saving || noteSaving">{{ phase === 'identifying' ? 'AI đang đọc Word…' : 'Đối chiếu Word với Git' }}</button>
     </form>
     <p class="word-hint">Hỗ trợ nhiều mục, danh sách, bảng nhiều dòng và đoạn dài. Ảnh/sơ đồ chưa được đọc bằng OCR.
       <span v-if="sourceFile">Đang đọc file đã nộp theo tuần; đối chiếu không thay đổi bản nộp.</span>
       <span v-else>File chọn ở đây chỉ dùng cho lượt đối chiếu. Sinh viên dùng biểu mẫu Nộp báo cáo tuần để lưu file cho giảng viên.</span>
     </p>
     <p v-if="error" role="alert" class="word-error">{{ error }} <span v-if="result">Kết quả lượt trước được giữ lại.</span></p>
-    <p class="word-hint">Mỗi chức năng nên là một mục lớn (Heading 1) trong Word. Đặt phần bổ sung/thay đổi nhỏ thành một mục riêng; Input, Output và quy trình nằm bên trong mục đó.</p>
+    <details class="iw-disclosure"><summary>Hướng dẫn đối chiếu và cách tính tỷ lệ</summary>    <p class="word-hint">Mỗi chức năng nên là một mục lớn (Heading 1) trong Word. Đặt phần bổ sung/thay đổi nhỏ thành một mục riêng; Input, Output và quy trình nằm bên trong mục đó.</p>
     <p class="word-hint">AI đọc toàn bộ phần văn bản và bảng được hỗ trợ, xác định các công việc rồi đối chiếu bằng chứng Git. Giữ các chức năng chính và nhóm thay đổi nhỏ; Input, Output và quy trình là mô tả chung, không chấm từng câu hoặc từng bước.</p>
+    </details>
     <p v-if="automatic" class="word-success">AI đọc {{ automatic.readItems }} mục, tổng hợp {{ automatic.workItems }} ý công việc thành {{ automatic.functions.filter(f => f.kind !== 'support').length }} chức năng<span v-if="automatic.functions.some(f => f.kind === 'support')"> và {{ automatic.functions.filter(f => f.kind === 'support').length }} nhóm bổ sung/thay đổi nhỏ</span>; tách riêng {{ automatic.planItems }} mục kế hoạch và {{ automatic.contextItems }} mục ngữ cảnh.</p>
     <ul v-if="warnings.length" class="word-hint"><li v-for="warning in warnings" :key="warning">{{ warning }}</li></ul>
     <section v-if="automatic && (!result || busy)">
@@ -144,6 +155,7 @@ onUnmounted(() => { generation++; cancel(); emit('busy-change', false) })
       <p v-if="phase !== 'done'" class="word-hint">Kết quả lượt đối chiếu trước; lượt mới chưa được tính vào tỷ lệ này.</p>
       <p v-else class="word-success">Đã đối chiếu xong {{ result.items.length }} nhóm công việc.</p>
       <WordComparisonResultView :result="result" :selection="resultSelection" />
+      <WordComparisonLecturerNote v-if="saved && selected" :comparison-id="saved.id" :project-id="selected.projectId" :blocked="busy || saving" @busy="noteSaving = $event" @saved="emit('notes-saved')" />
     </section>
   </section>
 </template>

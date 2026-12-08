@@ -156,6 +156,8 @@ public sealed class MilestoneSubmission : Entity
 
 public sealed class ProjectEvaluation : Entity
 {
+    // Null for legacy reviews whose submission cannot be proven.
+    public Guid? SubmissionId { get; set; }
     public Guid ProjectId { get; set; }
     public Guid LecturerUserId { get; set; }
     public Guid? MilestoneId { get; set; }

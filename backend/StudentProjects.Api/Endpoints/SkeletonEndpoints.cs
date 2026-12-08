@@ -31,8 +31,8 @@ public static class SkeletonEndpoints
         api.MapGet("/ai-analysis", () => Pending("ai", "UC-29,UC-30")).RequireAuthorization(policy => policy.RequireRole("Student","Lecturer","Admin"));
         api.MapPost("/ai-analysis", () => Pending("ai", "UC-29,UC-30")).RequireAuthorization(policy => policy.RequireRole("Student","Lecturer"));
         api.MapGet("/notifications", () => Pending("notifications", "UC-31,UC-32")).RequireAuthorization(policy => policy.RequireRole("Student","Lecturer","Admin"));
-        api.MapGet("/statistics", () => Pending("statistics", "UC-36")).RequireAuthorization(policy => policy.RequireRole("Lecturer","Admin"));
-        api.MapGet("/reports", () => Pending("reports", "UC-37")).RequireAuthorization(policy => policy.RequireRole("Admin"));
+        api.MapGet("/statistics", StatisticsEndpoints.Get).RequireAuthorization(policy => policy.RequireRole("Lecturer","Admin"));
+        api.MapGet("/reports", StatisticsEndpoints.Get).RequireAuthorization(policy => policy.RequireRole("Admin"));
         api.MapGet("/automation/runs", () => Pending("automation", "UC-33,UC-34,UC-38")).RequireAuthorization(policy => policy.RequireRole("Admin"));
         api.MapGet("/audit-log", () => Pending("audit", "UC-43")).RequireAuthorization(policy => policy.RequireRole("Admin"));
         api.MapGet("/system-errors", () => Pending("errors", "UC-39")).RequireAuthorization(policy => policy.RequireRole("Admin"));

@@ -1,5 +1,6 @@
 import { request } from '../../api/client'
 import type { ProgressDeadlineWarning } from '../progress/progressDeadline.types'
+import type { StudentDashboardOverview } from '../dashboard/studentDashboard.types'
 export interface NotificationV08 {
   id: string
   type: string
@@ -23,6 +24,7 @@ export interface LecturerDashboardOverview {
   upcomingMilestones: (LecturerDashboardWork & { deadlineAt: string })[]
 }
 export interface DashboardV08 {
+  studentOverview?: StudentDashboardOverview | null
   lecturerOverview?: LecturerDashboardOverview | null
   schedules: ProjectDeadlineSchedule[]
   atRisk: number

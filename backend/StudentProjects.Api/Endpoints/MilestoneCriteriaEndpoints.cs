@@ -20,6 +20,8 @@ public static partial class ProjectProgressV07Endpoints
 
     private static void MapMilestoneCriteria(RouteGroupBuilder api)
     {
+        api.MapGet("/milestones/{id:guid}/criterion-comments", ReadCriterionComments);
+        api.MapPost("/milestones/{id:guid}/criteria/{criterionId:guid}/comments", AddCriterionComment);
         api.MapGet("/projects/{projectId:guid}/milestone-progress", AssessedProgress);
         api.MapGet("/milestones/{id:guid}/criteria", CriterionDetails);
         api.MapPost("/milestones/{id:guid}/criteria", AddCriterion);

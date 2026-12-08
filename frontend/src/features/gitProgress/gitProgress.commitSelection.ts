@@ -16,6 +16,6 @@ export function formatCommitChoice(commit: GithubCommit): string {
   const message = commit.message.split('\n')[0].trim().slice(0, 65) || '(Không có mô tả)'
   const author = commit.author?.trim() || 'Không rõ tác giả'
   const when = commit.committedAt && !Number.isNaN(new Date(commit.committedAt).getTime())
-    ? new Date(commit.committedAt).toLocaleDateString('vi-VN') : 'Không rõ ngày'
+    ? new Date(commit.committedAt).toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' }) : 'Không rõ ngày'
   return `${commit.sha.slice(0, 8)} · ${message} · ${author} · ${when}`
 }

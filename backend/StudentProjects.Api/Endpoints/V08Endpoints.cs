@@ -18,6 +18,8 @@ public static partial class V08Endpoints
         api.MapPost("/notifications/read-all", ReadAll);
         api.MapPost("/notifications/read", MarkNotificationsRead);
         api.MapGet("/dashboard", Dashboard);
+        api.MapGet("/admin-dashboard", AdminDashboard).RequireAuthorization(p => p.RequireRole("Admin"));
+        api.MapGet("/proposal-archive", ProposalArchive).RequireAuthorization(p => p.RequireRole("Admin"));
         api.MapGet("/projects/{projectId:guid}/guidance", Guidance);
         api.MapPost("/projects/{projectId:guid}/guidance", CreateGuidance);
         api.MapPost("/guidance/{id:guid}/confirm", ConfirmGuidance);
@@ -187,11 +189,13 @@ public static partial class V08Endpoints
                     .Select(m => new { m.ProjectId, MilestoneId = m.Id, Title = m.Title, StudentName = Student(m.ProjectId), m.DeadlineAt })
             };
         }
+        var studentOverview = user.IsInRole("Student") ? await StudentDashboardData.BuildAsync(db, weekly, actor,
+            projects, milestones, criteria, assessments, now, ct) : null;
         return Results.Ok(new {
             ProjectCount = projects.Count, PendingPlans = pendingPlans, PendingReviews = pendingReviews,
             Revisions = revisions, Overdue = overdue, UpcomingCount = upcoming.Length, Upcoming = upcoming, Schedules = schedules,
             AtRisk = schedules.Count(p => p.Warning is not null && (p.Warning.Level is "warning" or "danger") && p.Warning.Code != "OVERDUE"),
-            PendingGuidance = pendingGuidance, LecturerOverview = lecturerOverview
+            PendingGuidance = pendingGuidance, LecturerOverview = lecturerOverview, StudentOverview = studentOverview
         });
     }
 }

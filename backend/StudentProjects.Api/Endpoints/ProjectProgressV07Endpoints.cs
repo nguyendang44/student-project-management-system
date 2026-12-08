@@ -300,23 +300,6 @@ public static partial class ProjectProgressV07Endpoints
         return Results.Ok(new { item.Id, item.ProposalStatus, item.ProposalFeedback });
     }
 
-    private static async Task<IResult> History(Guid id, ClaimsPrincipal principal,
-        StudentProjectsDbContext db, CancellationToken ct)
-    {
-        var item = await db.Milestones.AsNoTracking().FirstOrDefaultAsync(m => m.Id == id, ct);
-        if (item is null) return Results.NotFound();
-        var project = await db.Projects.AsNoTracking().FirstOrDefaultAsync(p => p.Id == item.ProjectId, ct);
-        if (project is null) return Results.NotFound();
-        if (!CanRead(project, principal)) return Results.Forbid();
-        var progress = await db.ProgressUpdates.AsNoTracking().Where(x => x.MilestoneId == id)
-            .OrderBy(x => x.CreatedAt).Select(x => new { x.Id, x.PercentComplete, x.WorkDone, x.Note, x.CreatedAt }).ToListAsync(ct);
-        var submissions = await db.MilestoneSubmissions.AsNoTracking().Where(x => x.MilestoneId == id)
-            .OrderBy(x => x.SubmittedAt).Select(x => new { x.Id, x.ResultSummary, x.DocumentReference, x.SubmittedAt }).ToListAsync(ct);
-        var reviews = await db.ProjectEvaluations.AsNoTracking().Where(x => x.MilestoneId == id)
-            .OrderBy(x => x.CreatedAt).Select(x => new { x.Id, x.Feedback, x.IsApproved, x.CreatedAt }).ToListAsync(ct);
-        return Results.Ok(new { Progress = progress, Submissions = submissions, Reviews = reviews });
-    }
-
     public sealed record ProgressInput(int PercentComplete, string? WorkDone, string? Note);
     private static async Task<IResult> UpdateProgress(Guid id, ProgressInput? req, ClaimsPrincipal principal,
         StudentProjectsDbContext db, CancellationToken ct)
@@ -343,81 +326,6 @@ public static partial class ProjectProgressV07Endpoints
         Audit(db, Actor(principal), "MILESTONE_PROGRESS_UPDATED", "Milestone", id);
         await db.SaveChangesAsync(ct);
         return Results.Ok(new { item.Id, item.PercentComplete, Status = item.Status.ToString() });
-    }
-
-    public sealed record SubmitInput(string? ResultSummary, string? DocumentReference);
-    private static async Task<IResult> Submit(Guid id, SubmitInput? req, ClaimsPrincipal principal,
-        StudentProjectsDbContext db, CancellationToken ct)
-    {
-        var item = await db.Milestones.FirstOrDefaultAsync(m => m.Id == id, ct);
-        if (item is null) return Results.NotFound();
-        var project = await db.Projects.FirstOrDefaultAsync(p => p.Id == item.ProjectId, ct);
-        if (project is null) return Results.NotFound();
-        if (!CanWrite(project, principal, "Student")) return Results.Forbid();
-        if (item.ProposalStatus != "CONFIRMED")
-            return Conflict("Milestone do sinh viên đề xuất cần được giảng viên xác nhận trước khi thực hiện.");
-        if (!Active(project) || item.Status == MilestoneStatus.APPROVED)
-            return Conflict("Milestone đang chờ duyệt hoặc đã kết thúc.");
-        if (req is null || Text(req.ResultSummary).Length is < 1 or > 4000 || Text(req.DocumentReference).Length > 1000)
-            return Invalid("Phải có tóm tắt kết quả (1-4000 ký tự); đường dẫn tài liệu tối đa 1000 ký tự.");
-        var isResubmission = item.Status == MilestoneStatus.SUBMITTED;
-        db.MilestoneSubmissions.Add(new MilestoneSubmission { MilestoneId = id,
-            SubmittedByStudentUserId = Actor(principal), ResultSummary = Text(req.ResultSummary),
-            DocumentReference = Text(req.DocumentReference), SubmittedAt = DateTimeOffset.UtcNow });
-        item.Status = MilestoneStatus.SUBMITTED; item.UpdatedAt = DateTimeOffset.UtcNow;
-        if (project.Status == ProjectStatus.REGISTERED || project.Status == ProjectStatus.DRAFT)
-        { project.Status = ProjectStatus.IN_PROGRESS; project.UpdatedAt = DateTimeOffset.UtcNow; }
-        Audit(db, Actor(principal), isResubmission ? "MILESTONE_RESUBMITTED" : "MILESTONE_SUBMITTED", "Milestone", id);
-        await db.SaveChangesAsync(ct);
-        return Results.Ok(new { item.Id, Status = item.Status.ToString() });
-    }
-
-    public sealed record ReviewInput(bool IsApproved, string? Feedback);
-    private static async Task<IResult> Review(Guid id, ReviewInput? req, ClaimsPrincipal principal,
-        StudentProjectsDbContext db, CancellationToken ct)
-    {
-        var item = await db.Milestones.FirstOrDefaultAsync(m => m.Id == id, ct);
-        if (item is null) return Results.NotFound();
-        var project = await db.Projects.FirstOrDefaultAsync(p => p.Id == item.ProjectId, ct);
-        if (project is null) return Results.NotFound();
-        if (!CanWrite(project, principal, "Lecturer")) return Results.Forbid();
-        if (!Active(project) || item.ProposalStatus != "CONFIRMED" || item.Status != MilestoneStatus.SUBMITTED)
-            return Conflict("Chỉ được đánh giá kết quả Milestone đã xác nhận và ở trạng thái SUBMITTED.");
-        if (req is null || Text(req.Feedback).Length > 4000 || (!req.IsApproved && Text(req.Feedback).Length == 0))
-            return Invalid("Yêu cầu chỉnh sửa phải có nhận xét. Nhận xét tối đa 4000 ký tự.");
-        await using var transaction = req.IsApproved && db.Database.IsSqlServer()
-            ? await db.Database.BeginTransactionAsync(ct) : null;
-        if (req.IsApproved)
-        {
-            if (transaction is not null)
-            {
-                var locked = await LockCriterionMilestone(db, id, ct);
-                if (locked?.Status != MilestoneStatus.SUBMITTED)
-                    return Conflict("Trạng thái Milestone đã thay đổi, vui lòng tải lại.");
-            }
-            var criteria = await db.MilestoneCriteria.AsNoTracking().Where(x => x.MilestoneId == id && !x.IsDeleted).ToListAsync(ct);
-            if (criteria.Count > 0)
-            {
-                var ids = criteria.Select(x => x.Id).ToArray();
-                var assessments = await db.MilestoneCriterionAssessments.AsNoTracking()
-                    .Where(x => ids.Contains(x.CriterionId) && x.Source == "REVIEW").ToListAsync(ct);
-                if (MilestoneCriterionProgress.Calculate(criteria, assessments).Confirmed != 100)
-                    return Conflict("Xác nhận đủ 100 điểm đầu việc trước khi duyệt Milestone.");
-            }
-        }
-        db.ProjectEvaluations.Add(new ProjectEvaluation { ProjectId = project.Id, MilestoneId = id,
-            LecturerUserId = Actor(principal), IsApproved = req.IsApproved, Feedback = Text(req.Feedback) });
-        item.Status = req.IsApproved ? MilestoneStatus.APPROVED : MilestoneStatus.REVISION_REQUIRED;
-        if (req.IsApproved) item.PercentComplete = 100;
-        item.UpdatedAt = DateTimeOffset.UtcNow;
-        Audit(db, Actor(principal), req.IsApproved ? "MILESTONE_APPROVED" : "MILESTONE_REVISION_REQUIRED", "Milestone", id);
-        // Completion is calculated while the scoped milestone is tracked; only at least one milestone.
-        var all = await db.Milestones.Where(m => m.ProjectId == project.Id).ToListAsync(ct);
-        if (req.IsApproved && all.Count > 0 && all.All(m => m.Status == MilestoneStatus.APPROVED))
-        { project.Status = ProjectStatus.COMPLETED; project.UpdatedAt = DateTimeOffset.UtcNow; }
-        await db.SaveChangesAsync(ct);
-        if (transaction is not null) await transaction.CommitAsync(ct);
-        return Results.Ok(new { item.Id, Status = item.Status.ToString(), ProjectStatus = project.Status.ToString() });
     }
 
     private static void Audit(StudentProjectsDbContext db, Guid actor, string action, string entityName, Guid id) =>

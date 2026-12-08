@@ -170,9 +170,9 @@ const { listQuery, canSearch, filterList } = useListSearch(true)
       </form>
     </section>
     <section v-show="isHistory" class="weekly-card"><ListSearch v-if="canSearch" v-model="listQuery" :items="items" label="Tìm kiếm báo cáo đã nộp" />
-      <div class="section-heading"><h3>Báo cáo đã nộp <span>({{ total }})</span></h3><button type="button" :disabled="loading || !projectId" @click="load">Làm mới</button></div>
+      <div class="section-heading"><h3>Bản Word sinh viên đã nộp <span class="iw-count">{{ total }}</span></h3><button type="button" :disabled="loading || !projectId" @click="load">Làm mới</button></div>
       <p v-if="loading" role="status">Đang tải báo cáo tuần…</p>
-      <p v-else-if="!items.length" class="hint">Chưa có báo cáo tuần của đồ án này.</p>
+      <div v-else-if="!items.length" class="iw-empty"><strong>Chưa có bản nộp từ sinh viên.</strong><p class="hint">File chọn để đối chiếu không tự trở thành bản nộp.</p></div>
       <p v-if="isStudent" class="hint">Bạn chỉ được xóa bản Word của mình chưa có kết quả đối chiếu đã lưu.</p>
       <p v-if="total > items.length" class="hint">Hiển thị {{ items.length }} bản nộp mới nhất trong {{ total }} bản.</p>
       <article v-for="item in filterList(items)" :key="item.id" :id="'weekly-report-' + item.id" class="weekly-entry" :class="{ selected: selectedSubmission?.id === item.id, 'from-notification': route.query.weeklyReportId === item.id }">
@@ -189,9 +189,9 @@ const { listQuery, canSearch, filterList } = useListSearch(true)
       <button type="button" @click="showTab('history')">Xem lịch sử báo cáo</button>
     </section>
     <section v-if="isLecturer" v-show="!isHistory" class="weekly-card comparison">
-      <h3>Đối chiếu báo cáo sinh viên</h3>
-      <p class="hint">Mở tab Lịch sử để chọn báo cáo sinh viên đã nộp hoặc xem kết quả đối chiếu đã lưu.</p>
-      <button type="button" @click="showTab('history')">Chọn báo cáo trong lịch sử</button>
+      <GitProgressWordComparison :key="projectId" ref="wordComparison" :report="report" :source-file="sourceFile" :weekly-report-id="selectedSubmission?.id"
+        @choose-submission="showTab('history')" @clear-source="sourceFile = null; selectedSubmission = null" @saved="comparisonSaved" @notes-saved="historyRefresh++" @busy-change="comparisonBusy = $event">
+      <template #git-source>
       <p v-if="reportLoading" role="status">Đang tải báo cáo Git…</p>
       <div class="comparison-git-source">
         <label class="weekly-field">Repository GitHub
@@ -212,9 +212,7 @@ const { listQuery, canSearch, filterList } = useListSearch(true)
       <p v-else class="hint">Đồ án chưa có báo cáo Git hoàn tất được chọn. Bạn vẫn xem được lịch sử và tải Word.</p>
       <RouterLink :to="{ path: '/ai-analysis', query: { projectId, repositoryId, runId: reportId, tab: 'analysis' } }">Xem chi tiết báo cáo Git</RouterLink>
       <p v-if="fileLoading" role="status">Đang mở file Word của sinh viên…</p>
-      <p v-if="selectedSubmission" class="selected-report"><strong>Word đang xem:</strong> {{ selectedSubmission.title }}
-        <button type="button" @click="sourceFile = null; selectedSubmission = null">Chọn file khác</button></p>
-      <GitProgressWordComparison :key="projectId" ref="wordComparison" :report="report" :source-file="sourceFile" :weekly-report-id="selectedSubmission?.id" @saved="comparisonSaved" @busy-change="comparisonBusy = $event" />
+      </template></GitProgressWordComparison>
     </section>
     <WordComparisonHistoryView v-show="isHistory" ref="historyView" :project-id="projectId" :refresh-key="historyRefresh" :blocked="comparisonBusy || !!deletingId" @removed="comparisonRemoved" />
     <p class="hint">Nộp Word hoặc đối chiếu báo cáo không tự xác nhận hoàn thành và không tự cộng điểm Milestone.</p>

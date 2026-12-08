@@ -14,6 +14,7 @@ public static class WordComparisonHistoryEndpoints
     public sealed record SaveInput(string SelectionToken, IReadOnlyList<string> Receipts);
     public static void MapWordComparisonHistoryEndpoints(this IEndpointRouteBuilder app)
     {
+        app.MapWordComparisonNoteEndpoints();
         var api = app.MapGroup("/api/v1/v11").RequireAuthorization(p => p.RequireRole("Student", "Lecturer", "Admin"));
         api.MapGet("/projects/{projectId:guid}/word-comparisons", List);
         api.MapGet("/word-comparisons/{id:guid}", Get);
@@ -35,7 +36,12 @@ public static class WordComparisonHistoryEndpoints
                 .Select(c => new { c.Id, c.ProjectId, c.WeeklyReportId, c.GitProgressRunId, c.FileName, c.Title,
                     c.ActorName, c.BaseSha, c.HeadSha, c.ModelName, c.RuleVersion, c.CreatedAt, c.CompletedAt,
                     c.Score, c.Full, c.Partial, c.Missing, canDelete, canRename = canDelete }).ToListAsync(ct);
-            return Results.Ok(new { items, total });
+            var runIds = items.Select(c => c.GitProgressRunId).ToArray();
+            var repositories = await (from run in db.GitProgressRuns.AsNoTracking()
+                join repository in db.Repositories.AsNoTracking() on run.RepositoryLinkId equals repository.Id
+                where run.ProjectId == projectId && repository.ProjectId == projectId && runIds.Contains(run.Id)
+                select new { RunId = run.Id, RepositoryId = repository.Id, repository.RepositoryUrl }).ToListAsync(ct);
+            return Results.Ok(new { items, total, repositories });
         }
         catch (DbException) { return SchemaMissing(); }
     }
@@ -94,6 +100,8 @@ public static class WordComparisonHistoryEndpoints
             if (project is null || !user.IsInRole("Admin") &&
                 (!user.IsInRole("Lecturer") || project.LecturerUserId != WeeklyReportRules.Actor(user)))
                 return Results.Forbid();
+            try { if (await WordComparisonAnnotation.AvailableAsync(weekly, ct)) weekly.Annotations.RemoveRange(await weekly.Annotations.Where(a => a.ComparisonId == id).ToListAsync(ct)); }
+            catch (DbException) { /* The optional annotation table has not been installed. */ }
             weekly.Comparisons.Remove(new WordComparisonHistory { Id = id });
             await weekly.SaveChangesAsync(ct);
             // Latest percentage and student file-delete eligibility are derived from
@@ -144,6 +152,7 @@ public static class WordComparisonHistoryEndpoints
                 SelectionJson = JsonSerializer.Serialize(ticket.Selection, WordComparisonProofs.Json),
                 ResultJson = JsonSerializer.Serialize(result, WordComparisonProofs.Json) };
             weekly.Comparisons.Add(row);
+            await WordComparisonAnnotation.CaptureSourceAsync(weekly, [row.Id], ticket.WeeklyReportId.HasValue ? "submitted" : "direct", ct);
             try { await weekly.SaveChangesAsync(ct); }
             catch (DbUpdateException) {
                 // Concurrent retries of the same complete run are idempotent; never overwrite a saved snapshot.
