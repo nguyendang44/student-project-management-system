@@ -1491,7 +1491,7 @@ INSERT @FK VALUES
 (N'WordComparisonHistories',N'FK_WordComparisonHistories_WeeklyReports_WeeklyReportId',N'WeeklyReports',N'NO_ACTION');
 INSERT @Problems SELECT N'FOREIGN_KEY',e.TableName+N'.'+e.Name,N'Missing/untrusted/disabled foreign key or different target/delete action'
 FROM @FK e LEFT JOIN sys.foreign_keys f ON f.parent_object_id=OBJECT_ID(N'dbo.'+QUOTENAME(e.TableName)) AND f.name=e.Name
-WHERE f.object_id IS NULL OR f.referenced_object_id<>OBJECT_ID(N'dbo.'+QUOTENAME(e.ParentName)) OR f.is_disabled=1 OR f.is_not_trusted=1 OR f.delete_referential_action_desc<>e.DeleteAction;
+WHERE f.object_id IS NULL OR f.referenced_object_id<>OBJECT_ID(N'dbo.'+QUOTENAME(e.ParentName)) OR f.is_disabled=1 OR f.is_not_trusted=1 OR f.delete_referential_action_desc COLLATE DATABASE_DEFAULT<>e.DeleteAction COLLATE DATABASE_DEFAULT;
 DECLARE @Checks TABLE(TableName sysname,Name sysname);
 INSERT @Checks VALUES
 (N'GitProgressSchedules',N'CK_GitProgressSchedules_Interval'),
