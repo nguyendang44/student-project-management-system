@@ -68,11 +68,10 @@ public static class StudentDashboardData
         }
         catch (DbException) { weeklyAvailable = false; }
 
-        bool DueSoon(DateTimeOffset at)
-        {
-            var date = DateOnly.FromDateTime(at.ToOffset(TimeSpan.FromHours(7)).Date);
-            return date >= today && date <= today.AddDays(7);
-        }
+        // Compare instants instead of converting a possibly unset MaxValue deadline.
+        var upcomingStart = new DateTimeOffset(today.ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(7));
+        var upcomingEnd = upcomingStart.AddDays(8);
+        bool DueSoon(DateTimeOffset at) => at >= upcomingStart && at < upcomingEnd;
         var rows = new List<StudentDashboardProject>();
         foreach (var project in projects.OrderBy(p => p.Status is ProjectStatus.COMPLETED or ProjectStatus.CANCELLED)
                      .ThenByDescending(p => p.CreatedAt).ThenBy(p => p.Id))

@@ -184,7 +184,9 @@ public static partial class V08Endpoints
                 Reviews = reviews.Take(10), Plans = plans.Take(10), WeeklyItems = weeklyItems,
                 Guidance = guidance.Take(10).Select(g => new { g.ProjectId, EntryId = g.Id, Title = ProjectTitle(g.ProjectId), StudentName = Student(g.ProjectId) }),
                 UpcomingMilestones = activeMilestones.Where(m => m.ProposalStatus == "CONFIRMED" && m.Status != MilestoneStatus.APPROVED &&
-                    m.DeadlineAt.ToOffset(TimeSpan.FromHours(7)).Date >= today && m.DeadlineAt.ToOffset(TimeSpan.FromHours(7)).Date <= today.AddDays(7))
+                    // Compare instants within Vietnam calendar boundaries; an unset MaxValue deadline must not be converted to UTC+7.
+                    m.DeadlineAt >= new DateTimeOffset(today, TimeSpan.FromHours(7)) &&
+                    m.DeadlineAt < new DateTimeOffset(today.AddDays(8), TimeSpan.FromHours(7)))
                     .OrderBy(m => m.DeadlineAt).ThenBy(m => m.Id).Take(10)
                     .Select(m => new { m.ProjectId, MilestoneId = m.Id, Title = m.Title, StudentName = Student(m.ProjectId), m.DeadlineAt })
             };
