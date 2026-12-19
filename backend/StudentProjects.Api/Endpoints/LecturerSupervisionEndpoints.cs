@@ -26,6 +26,8 @@ public static class LecturerSupervisionEndpoints
 
         var requests = app.MapGroup("/api/v1/lecturer-requests").RequireAuthorization();
         requests.MapGet("", ListRequests);
+        requests.MapGet("/overview", StaffTopicRequestsEndpoint.Get)
+            .RequireAuthorization(p => p.RequireRole("Lecturer", "Admin"));
         requests.MapPost("", CreateRequest).RequireAuthorization(x => x.RequireRole("Student"));
         requests.MapPost("/combined", SubmitCombined).RequireAuthorization(x => x.RequireRole("Student"));
         requests.MapPost("/{id:guid}/resubmit", ResubmitCombined).RequireAuthorization(x => x.RequireRole("Student"));
@@ -176,11 +178,14 @@ public static class LecturerSupervisionEndpoints
             join s in db.Users.AsNoTracking() on r.StudentUserId equals s.Id
             join l in db.Users.AsNoTracking() on r.LecturerUserId equals l.Id
             join t in db.Topics.AsNoTracking() on r.TopicId equals t.Id
+            join profile in db.Lecturers.AsNoTracking() on l.Id equals profile.UserId into lecturerProfiles
+            from profile in lecturerProfiles.DefaultIfEmpty()
             join p in db.RegistrationPeriods.AsNoTracking() on r.RegistrationPeriodId equals p.Id
             orderby r.CreatedAt descending
             select new { r.Id, r.TopicId, topicTitle = t.Title, r.StudentUserId, studentName = s.FullName,
                 r.LecturerUserId, lecturerName = l.FullName, r.RegistrationPeriodId, periodName = p.Name,
-                status = r.Status.ToString(), r.RejectionReason, r.CreatedAt, r.IsCombined,
+                status = r.Status.ToString(), r.RejectionReason, r.CreatedAt, r.UpdatedAt, r.IsCombined,
+                lecturerEmail = l.Email, lecturerSpecialty = profile == null ? null : profile.Specialty,
                 r.DraftTitle, r.DraftDescription, r.DraftObjective, r.DraftExpectedContent,
                 r.DraftProposedTechnology }).ToListAsync(ct);
         return Results.Ok(results);
@@ -679,9 +684,12 @@ public static class LecturerSupervisionEndpoints
         join topic in db.Topics.AsNoTracking() on project.TopicId equals topic.Id
         join student in db.Users.AsNoTracking() on project.StudentUserId equals student.Id
         join lecturer in db.Users.AsNoTracking() on project.LecturerUserId equals lecturer.Id
+        join profile in db.Lecturers.AsNoTracking() on lecturer.Id equals profile.UserId into lecturerProfiles
+        from profile in lecturerProfiles.DefaultIfEmpty()
         join period in db.RegistrationPeriods.AsNoTracking() on project.RegistrationPeriodId equals period.Id
         select new { project.Id, project.TopicId, topicTitle = topic.Title, project.StudentUserId,
             studentName = student.FullName, project.LecturerUserId, lecturerName = lecturer.FullName,
+            lecturerEmail = lecturer.Email, lecturerSpecialty = profile == null ? null : profile.Specialty, project.AcceptedLecturerRequestId,
             project.RegistrationPeriodId, periodName = period.Name, status = project.Status.ToString(), project.CreatedAt };
 
     private static async Task<IResult> ListProjects(StudentProjectsDbContext db, ClaimsPrincipal principal, CancellationToken ct)

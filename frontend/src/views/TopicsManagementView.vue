@@ -1,18 +1,22 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
+import ListSearch from '../components/ListSearch.vue'
+import { useListSearch } from '../composables/useListSearch'
+import { computed, nextTick, onMounted, onActivated, onDeactivated, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { HttpError } from '../api/client'
 import { moduleById, type ModuleId } from '../app/modules'
 import { useAuthStore } from '../stores/auth'
 import { topicsApi } from '../features/topics/topics.api'
 import { proposalsApi } from '../features/proposals/proposals.api'
+import {periodManagementApi} from '../features/admin/management.api'
 import { periodsApi } from '../features/periods/periods.api'
 import { topicregistrationsApi } from '../features/topicregistrations/topicregistrations.api'
 import { supervisionApi } from '../features/supervision/supervision.api'
 import type { JointTopicDraft, LecturerRequestV06 } from '../features/supervision/supervision.api'
 import type { Topic, TopicPayload, TopicRegistration, RegistrationPeriod } from '../features/topics/topics.types'
 
-const props = defineProps<{moduleId: ModuleId}>()
+const props = defineProps<{moduleId: ModuleId; embedded?: boolean}>()
+let panelActive = true
 const auth = useAuthStore()
 const router = useRouter()
 const route = useRoute()
@@ -31,8 +35,8 @@ const rejectionNotes = reactive<Record<string,string>>({})
 const total = ref(0), page = ref(1), search = ref('')
 const editor = ref<'none'|'create'|'edit'|'propose'>('none'), editedId = ref('')
 const values = reactive<TopicPayload>({title:'',description:'',objective:'',expectedContent:'',proposedTechnology:''})
-// V091_PERIOD_HOUR_ONLY: ngày tách riêng, giờ 24h từ 00 đến 23, không nhập phút.
-const periodHours = Array.from({ length: 24 }, (_, h) => String(h).padStart(2, '0'))
+// Registration dates use fixed Vietnam opening/closing times.
+
 // V092_PERIOD_AUTO_NUMBER_TOMORROW_07: Tên đợt tự tăng; ngày bắt đầu mặc định ngày mai lúc 07:00.
 function periodTomorrowLocal(){
   const now = new Date()
@@ -43,7 +47,7 @@ const nextPeriodName = computed(() => {
   const ids = periods.value.map(p => p.name.trim()).filter(name => /^[0-9]+$/.test(name)).map(Number)
   return String(Math.max(0, ...ids) + 1)
 })
-const periodForm = reactive({ startsDate:periodTomorrowLocal(), startsHour:'07', endsDate:'', endsHour:'', isOpen:true })
+const periodForm = reactive({ startsDate:periodTomorrowLocal(), endsDate:'', isOpen:true })
 const canManage = (t:Topic) => role.value === 'Admin' ||
  (role.value === 'Lecturer' && t.proposedByUserId === auth.currentUser?.userId) ||
  (role.value === 'Student' && t.proposedByUserId === auth.currentUser?.userId && ['DRAFT','REJECTED'].includes(t.status))
@@ -121,7 +125,7 @@ function lecturerRequestStatus(status:string){
   return labels[status] || status
 }
 function openRevisionFromLink(){
-  if (props.moduleId !== 'topicregistrations' || role.value !== 'Student') return
+  if (!panelActive || props.moduleId !== 'topicregistrations' || role.value !== 'Student') return
   const requestId = route.query.revisionId
   if (typeof requestId !== 'string' || !requestId) return
   const matching = lecturerRequests.value.find(r => r.id === requestId)
@@ -130,7 +134,7 @@ function openRevisionFromLink(){
     error.value = 'Yêu cầu chỉnh sửa này không còn khả dụng. Hãy kiểm tra trạng thái mới nhất trong bảng.'
     return
   }
-  beginLecturerRevision(matching)
+  if (revisionId.value !== requestId) beginLecturerRevision(matching)
 }
 function closeLecturerRevision(){
   revisionId.value = ''
@@ -196,18 +200,11 @@ async function cancelRegistration(r:TopicRegistration){if(!window.confirm('Hủy
   busy.value=true;clearAlert();try{await topicregistrationsApi.cancel(r.id);success.value='Đã hủy yêu cầu đăng ký.';await reload()}catch(e){error.value=errMessage(e)}finally{busy.value=false}
 }
 async function createPeriod(){busy.value=true;clearAlert();try{
-  const startsDate = periodForm.startsDate || periodTomorrowLocal()
-  const startsHour = periodForm.startsHour || '07'
-  if(!periodForm.endsDate||!periodForm.endsHour){error.value='Chọn ngày và giờ kết thúc.';return}
-  const start = new Date(`${startsDate}T${startsHour}:00:00`)
-  const end = new Date(`${periodForm.endsDate}T${periodForm.endsHour}:00:00`)
-  if(!Number.isFinite(start.getTime())||!Number.isFinite(end.getTime())){error.value='Ngày giờ không hợp lệ.';return}
-  if(end.getTime()<=start.getTime()){error.value='Thời điểm kết thúc phải sau thời điểm bắt đầu.';return}
-  // Lấy danh sách mới nhất để tránh đặt tên trùng do dữ liệu được tạo từ phiên khác.
-  periods.value=await periodsApi.list()
-  const name = nextPeriodName.value
-  await periodsApi.create({name,startsAt:start.toISOString(),endsAt:end.toISOString(),isOpen:periodForm.isOpen})
-  Object.assign(periodForm,{startsDate:periodTomorrowLocal(),startsHour:'07',endsDate:'',endsHour:'',isOpen:true})
+  const startsDate=periodForm.startsDate||periodTomorrowLocal()
+  if(!periodForm.endsDate||periodForm.endsDate<startsDate){error.value='Ngày kết thúc phải bằng hoặc sau ngày bắt đầu.';return}
+  periods.value=await periodsApi.list();const name=nextPeriodName.value
+  await periodManagementApi.create({name,startsDate,endsDate:periodForm.endsDate,isOpen:periodForm.isOpen})
+  Object.assign(periodForm,{startsDate:periodTomorrowLocal(),endsDate:'',isOpen:true})
   await reload();success.value=`Đã tạo đợt đăng ký số ${name}.`
 }catch(e){error.value=errMessage(e)}finally{busy.value=false}}
 async function togglePeriod(p:RegistrationPeriod){busy.value=true;clearAlert();try{await periodsApi.setState(p.id,!p.isOpen);success.value='Đã cập nhật đợt đăng ký.';await reload()}catch(e){error.value=errMessage(e)}finally{busy.value=false}}
@@ -222,10 +219,14 @@ function formatDate(iso:string){
 }
 watch(() => route.query.revisionId, () => { if (!busy.value) openRevisionFromLink() })
 watch(()=>props.moduleId,()=>{editor.value='none';void reload()})
-onMounted(()=>void reload())
+onMounted(()=>{ if (!props.embedded) void reload() })
+onActivated(()=>{ panelActive = true; if (props.embedded && !busy.value) void reload() })
+onDeactivated(()=>{ panelActive = false })
+
+const { listQuery, canSearch, filterList } = useListSearch(false)
 </script>
 <template>
-  <section class="intro"><span class="section-chip">{{moduleInfo.group}} · {{moduleInfo.requirements}} · v0.5</span><h2>{{moduleInfo.title}}</h2><p>{{moduleInfo.description}}. Dữ liệu lấy từ API và SQL Server.</p></section>
+  <section v-if="!embedded" class="intro"><span class="section-chip">{{moduleInfo.group}} · {{moduleInfo.requirements}} · v0.5</span><h2>{{moduleInfo.title}}</h2><p>{{moduleInfo.description}}. Dữ liệu lấy từ API và SQL Server.</p></section>
   <div v-if="error" class="user-alert error" role="alert">{{error}}</div>
   <div v-if="success" class="user-alert success" role="status">{{success}}</div>
   <article v-if="moduleId==='topics'" class="panel users-panel">
@@ -242,20 +243,21 @@ onMounted(()=>void reload())
         <button v-if="role==='Student'&&['APPROVED','PUBLISHED'].includes(t.status)&&t.isRegistrationOpen&&!t.reservedForStudentUserId&&!hasPendingRequest(t)&&!mineTopics.length" type="button" @click="startRegister(t)">Đăng ký</button></td></tr>
     </tbody></table></div><div class="user-pagination"><span>Trang {{page}} / {{Math.max(1,Math.ceil(total/20))}}</span><button type="button" :disabled="page<=1||busy" @click="page--;reload()">Trước</button><button type="button" :disabled="page*20>=total||busy" @click="page++;reload()">Sau</button></div>
   </article>
+  <ListSearch v-if="canSearch && moduleId !== 'topics'" v-model="listQuery" :items="[...proposals, ...registrations, ...visibleLecturerRequests, ...mineTopics, ...periods]" label="Tìm kiếm đăng ký và đợt" />
   <article v-if="moduleId==='proposals'" class="panel users-panel"><p class="secondary-cell">Đề tài mới chỉ cần giảng viên hướng dẫn được chọn chấp nhận một lần. Trang này chỉ hiển thị dữ liệu cũ.</p><div class="panel-heading"><h3>Đề xuất cũ (chỉ xem)</h3><button v-if="role==='Student'" class="action-primary" type="button" @click="startCreate('propose')">Đề xuất + chọn giảng viên</button></div>
     <div class="table-scroller"><table><thead><tr><th>Đề tài</th><th>Người đề xuất</th><th>Trạng thái</th><th>Xử lý</th></tr></thead><tbody>
       <tr v-if="!proposals.length"><td colspan="4" class="empty-cell">Chưa có đề xuất.</td></tr>
-      <tr v-for="t in proposals" :key="t.id"><td><strong>{{t.title}}</strong><div class="secondary-cell">{{t.description}}</div></td><td>{{t.proposedBy}}</td><td>{{t.status}}<div v-if="rejectionNotes[t.id]" class="secondary-cell">Lý do: {{rejectionNotes[t.id]}}</div></td>
+      <tr v-for="t in filterList(proposals)" :key="t.id"><td><strong>{{t.title}}</strong><div class="secondary-cell">{{t.description}}</div></td><td>{{t.proposedBy}}</td><td>{{t.status}}<div v-if="rejectionNotes[t.id]" class="secondary-cell">Lý do: {{rejectionNotes[t.id]}}</div></td>
         <td class="actions"><button v-if="role==='Student'&&t.status==='REJECTED'" @click="showHistory(t)">Xem lý do</button><span class="secondary-cell">Yêu cầu mới xử lý tại Đăng ký đề tài &amp; giảng viên hướng dẫn</span></td></tr>
     </tbody></table></div>
   </article>
-  <article v-if="moduleId==='topicregistrations'&&role==='Student'&&mineTopics.length" class="panel users-panel"><h3>Đề tài đã dành riêng cho bạn</h3><p v-if="mineTopics.length>1" class="user-alert error" role="alert">Tài khoản hiện đang có nhiều đề tài được duyệt. Mỗi sinh viên chỉ được giữ một đề tài. Hãy chọn đề tài muốn giữ và nhấn “Từ bỏ đề tài” ở đề tài còn lại. Hệ thống không tự xóa dữ liệu của bạn.</p><div v-for="t in mineTopics" :key="t.id"><strong>{{t.title}}</strong><span class="secondary-cell"> · Đã khóa · {{t.proposedByUserId===auth.currentUser?.userId?'Đề xuất của bạn':'Giảng viên đã chấp nhận'}}</span> <button v-if="['APPROVED','PUBLISHED'].includes(t.status)" class="action-secondary" type="button" :disabled="busy" @click="withdrawTopic(t)">Từ bỏ đề tài</button></div></article>
+  <article v-if="moduleId==='topicregistrations'&&role==='Student'&&mineTopics.length" class="panel users-panel"><h3>Đề tài đã dành riêng cho bạn</h3><p v-if="mineTopics.length>1" class="user-alert error" role="alert">Tài khoản hiện đang có nhiều đề tài được duyệt. Mỗi sinh viên chỉ được giữ một đề tài. Hãy chọn đề tài muốn giữ và nhấn “Từ bỏ đề tài” ở đề tài còn lại. Hệ thống không tự xóa dữ liệu của bạn.</p><div v-for="t in filterList(mineTopics)" :key="t.id"><strong>{{t.title}}</strong><span class="secondary-cell"> · Đã khóa · {{t.proposedByUserId===auth.currentUser?.userId?'Đề xuất của bạn':'Giảng viên đã chấp nhận'}}</span> <button v-if="['APPROVED','PUBLISHED'].includes(t.status)" class="action-secondary" type="button" :disabled="busy" @click="withdrawTopic(t)">Từ bỏ đề tài</button></div></article>
   <article v-if="moduleId==='topicregistrations'&&role==='Student'" class="panel users-panel">
     <h3>Đề tài đã gửi cho giảng viên</h3>
     <p class="secondary-cell">Theo dõi các yêu cầu hướng dẫn đã gửi. Nếu giảng viên yêu cầu sửa, bạn có thể chỉnh sửa bản đề xuất và gửi lại ngay tại đây. Đề tài gốc không bị thay đổi.</p>
     <div class="table-scroller"><table><thead><tr><th>Đề tài</th><th>Giảng viên</th><th>Đợt</th><th>Trạng thái / Phản hồi</th><th>Thao tác</th></tr></thead><tbody>
       <tr v-if="!visibleLecturerRequests.length"><td colspan="5" class="empty-cell">Chưa có đề tài gửi giảng viên. Hãy đăng ký tại Danh sách đề tài hoặc Yêu cầu hướng dẫn.</td></tr>
-      <tr v-for="r in visibleLecturerRequests" :key="r.id">
+      <tr v-for="r in filterList(visibleLecturerRequests)" :key="r.id">
         <td><strong>{{r.isCombined ? (r.draftTitle || r.topicTitle) : r.topicTitle}}</strong>
           <details v-if="r.isCombined"><summary>Xem bản đề xuất đã gửi</summary>
             <p><strong>Đề tài gốc:</strong> {{r.topicTitle}}</p>
@@ -300,18 +302,16 @@ onMounted(()=>void reload())
     <p v-if="role==='Student'" class="secondary-cell">Các đăng ký cũ được hiển thị riêng để không mất lịch sử. Đăng ký kết hợp đề tài và giảng viên được theo dõi ở bảng phía trên.</p>
     <div class="table-scroller"><table><thead><tr><th>Đề tài</th><th>Sinh viên</th><th>Đợt</th><th>Trạng thái</th><th>Thao tác</th></tr></thead><tbody>
       <tr v-if="!registrations.length"><td colspan="5" class="empty-cell">Chưa có yêu cầu đăng ký đề tài.</td></tr>
-      <tr v-for="r in registrations" :key="r.id"><td>{{r.topicTitle}}</td><td>{{r.studentName}}</td><td>{{r.periodName}}</td><td>{{r.status}}<span v-if="r.status==='ACCEPTED'" class="secondary-cell"> · Đã khóa</span></td>
+      <tr v-for="r in filterList(registrations)" :key="r.id"><td>{{r.topicTitle}}</td><td>{{r.studentName}}</td><td>{{r.periodName}}</td><td>{{r.status}}<span v-if="r.status==='ACCEPTED'" class="secondary-cell"> · Đã khóa</span></td>
         <td class="actions"><button v-if="role==='Student'&&r.status==='PENDING'" class="action-secondary" @click="cancelRegistration(r)">Hủy yêu cầu</button><button v-if="role==='Lecturer'&&r.status==='PENDING'" :disabled="busy" @click="decideRegistration(r,true)">Chấp nhận &amp; khóa</button><button v-if="role==='Lecturer'&&r.status==='PENDING'" :disabled="busy" @click="decideRegistration(r,false)">Từ chối</button></td>
       </tr>
     </tbody></table></div>
   </article>
-  <article v-if="moduleId==='periods'" class="panel users-panel"><h3>Đợt đăng ký</h3><div class="table-scroller"><table><thead><tr><th>Tên đợt</th><th>Bắt đầu</th><th>Kết thúc</th><th>Trạng thái</th><th>Thao tác</th></tr></thead><tbody><tr v-if="!periods.length"><td colspan="5" class="empty-cell">Chưa có đợt đăng ký.</td></tr><tr v-for="p in periods" :key="p.id"><td>{{p.name}}</td><td>{{formatDate(p.startsAt)}}</td><td>{{formatDate(p.endsAt)}}</td><td>{{p.isOpen?'Đang mở':'Đóng'}}</td><td><button class="action-secondary" type="button" @click="togglePeriod(p)">{{p.isOpen?'Đóng':'Mở'}}</button></td></tr></tbody></table></div>
+  <article v-if="moduleId==='periods'" class="panel users-panel"><h3>Đợt đăng ký</h3><div class="table-scroller"><table><thead><tr><th>Tên đợt</th><th>Bắt đầu</th><th>Kết thúc</th><th>Trạng thái</th><th>Thao tác</th></tr></thead><tbody><tr v-if="!periods.length"><td colspan="5" class="empty-cell">Chưa có đợt đăng ký.</td></tr><tr v-for="p in filterList(periods)" :key="p.id"><td>{{p.name}}</td><td>{{formatDate(p.startsAt)}}</td><td>{{formatDate(p.endsAt)}}</td><td>{{p.isOpen?'Đang mở':'Đóng'}}</td><td><button class="action-secondary" type="button" @click="togglePeriod(p)">{{p.isOpen?'Đóng':'Mở'}}</button></td></tr></tbody></table></div>
     <form class="user-form" @submit.prevent="createPeriod">
       <label>Tên đợt (tự động)<input :value="nextPeriodName" type="text" readonly aria-label="Tên đợt tự động" /></label>
       <label>Ngày bắt đầu<input v-model="periodForm.startsDate" type="date" /></label>
-      <label>Giờ bắt đầu (24h)<select v-model="periodForm.startsHour" required><option disabled value="">Chọn giờ</option><option v-for="h in periodHours" :key="'start-'+h" :value="h">{{h}} giờ</option></select></label>
       <label>Ngày kết thúc<input v-model="periodForm.endsDate" type="date" required /></label>
-      <label>Giờ kết thúc (24h)<select v-model="periodForm.endsHour" required><option disabled value="">Chọn giờ</option><option v-for="h in periodHours" :key="'end-'+h" :value="h">{{h}} giờ</option></select></label>
       <label>Trạng thái<select v-model="periodForm.isOpen"><option :value="true">Mở</option><option :value="false">Đóng</option></select></label>
       <button class="action-primary" :disabled="busy" type="submit">Tạo đợt</button>
     </form>

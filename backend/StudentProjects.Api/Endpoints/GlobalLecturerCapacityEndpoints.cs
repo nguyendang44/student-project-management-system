@@ -12,7 +12,7 @@ namespace StudentProjects.Api.Endpoints;
 /// Keep legacy period rows synchronized so the existing combined-registration code
 /// and every previously created registration period apply the same limit.
 /// </summary>
-public static class GlobalLecturerCapacityEndpoints
+public static partial class GlobalLecturerCapacityEndpoints
 {
     public static void MapGlobalLecturerCapacityEndpoints(this IEndpointRouteBuilder app)
     {
@@ -20,6 +20,8 @@ public static class GlobalLecturerCapacityEndpoints
             .RequireAuthorization(p => p.RequireRole("Student", "Lecturer", "Admin"));
         group.MapGet("", List);
         group.MapPut("/{lecturerId:guid}", Update);
+        group.MapGet("/{lecturerId:guid}/students", Students)
+            .RequireAuthorization(p => p.RequireRole("Lecturer", "Admin"));
     }
 
     private static async Task<IResult> List(StudentProjectsDbContext db, CancellationToken ct)

@@ -1,5 +1,7 @@
-import { request } from '../../api/client'
-/** Planned endpoint only. Backend deliberately responds 501 until this feature is implemented. */
-export const settingsApi = {
-  list: (token?: string) => request<unknown>('/settings', { method: 'GET' }, token),
-}
+import {request} from '../../api/client'
+export interface Preferences{systemName:string;systemDescription:string;registrationReminderDays:number;registrationNotifications:boolean;weeklyReportMaxMb:number;weeklyUploadNotifications:boolean}
+export interface SettingsDocument{values:Preferences;version:string;updatedAt:string|null;updatedBy:string|null;generatedAt?:string}
+export interface SettingsChange{id:string;version:string;section:string;actorName:string;createdAt:string;before:Preferences|null;after:Preferences|null}
+export const settingsApi={read:(signal?:AbortSignal)=>request<SettingsDocument>('/settings',{signal}),save:(input:SettingsDocument)=>request<SettingsDocument>('/settings',{method:'PUT',body:JSON.stringify({version:input.version,values:input.values})}),history:(page:number,signal?:AbortSignal)=>request<{items:SettingsChange[];total:number;page:number;pageSize:number}>('/settings/history?page='+page,{signal})}
+export const preferenceLabels:Record<keyof Preferences,string>={systemName:'Tên hệ thống',systemDescription:'Mô tả ngắn',registrationReminderDays:'Nhắc trước khi kết thúc',registrationNotifications:'Nhắc hạn đăng ký',weeklyReportMaxMb:'Giới hạn file báo cáo tuần',weeklyUploadNotifications:'Thông báo khi nộp báo cáo tuần'}
+export function preferenceText(key:keyof Preferences,value:unknown){return typeof value==='boolean'?value?'Bật':'Tắt':key==='registrationReminderDays'?value+' ngày':key==='weeklyReportMaxMb'?value+' MB':String(value??'')}

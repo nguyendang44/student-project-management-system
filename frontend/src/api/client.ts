@@ -11,7 +11,7 @@ export async function request<T>(path: string, init: RequestInit = {}, explicitT
   const token = explicitToken ?? getToken()
   const response = await fetch(`${API_BASE}${path}`, {
     ...init,
-    headers: { ...(init.body != null ? { 'Content-Type': 'application/json' } : {}),
+    headers: { ...(init.body != null && !(init.body instanceof FormData) ? { 'Content-Type': 'application/json' } : {}),
       ...(token ? { Authorization: `Bearer ${token}` } : {}), ...init.headers },
   })
   if (response.status === 204) return undefined as T
@@ -21,4 +21,17 @@ export async function request<T>(path: string, init: RequestInit = {}, explicitT
     throw new HttpError(response.status, payload)
   }
   return body as T
+}
+
+/** Authenticated binary download; never expose a private upload as a public URL. */
+export async function requestFile(path: string, signal?: AbortSignal): Promise<Blob> {
+  const token = getToken()
+  const response = await fetch(`${API_BASE}${path}`, {
+    signal, headers: token ? { Authorization: `Bearer ${token}` } : {},
+  })
+  if (!response.ok) {
+    const body: unknown = await response.json().catch(() => null)
+    throw new HttpError(response.status, body && typeof body === 'object' && 'message' in body ? body as ApiFailure : null)
+  }
+  return response.blob()
 }

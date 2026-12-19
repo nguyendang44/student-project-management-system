@@ -116,6 +116,8 @@ public sealed class Project : Entity
     public Guid RegistrationPeriodId { get; set; }
     public Guid? AcceptedLecturerRequestId { get; set; }
     public string? Description { get; set; }
+    public DateTimeOffset? StartAt { get; set; }
+    public DateTimeOffset? DeadlineAt { get; set; }
     public ProjectStatus Status { get; set; } = ProjectStatus.DRAFT;
 }
 
@@ -154,6 +156,8 @@ public sealed class MilestoneSubmission : Entity
 
 public sealed class ProjectEvaluation : Entity
 {
+    // Null for legacy reviews whose submission cannot be proven.
+    public Guid? SubmissionId { get; set; }
     public Guid ProjectId { get; set; }
     public Guid LecturerUserId { get; set; }
     public Guid? MilestoneId { get; set; }

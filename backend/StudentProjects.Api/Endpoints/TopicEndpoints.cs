@@ -9,12 +9,13 @@ using StudentProjects.Infrastructure.Persistence;
 
 namespace StudentProjects.Api.Endpoints;
 
-public static class TopicEndpoints
+public static partial class TopicEndpoints
 {
     public static void MapTopicEndpoints(this IEndpointRouteBuilder app)
     {
         var topics = app.MapGroup("/api/v1/topics").RequireAuthorization();
         topics.MapGet("", ListTopics);
+        topics.MapGet("/staff", ListStaffTopics).RequireAuthorization(p => p.RequireRole("Lecturer", "Admin"));
         topics.MapGet("/mine", MyReservedTopics).RequireAuthorization(p => p.RequireRole("Student"));
         topics.MapPost("/{id:guid}/withdraw", WithdrawTopic).RequireAuthorization(p => p.RequireRole("Student"));
         topics.MapGet("/{id:guid}", GetTopic);
@@ -31,6 +32,9 @@ public static class TopicEndpoints
         proposals.MapPost("/{id:guid}/reject", Reject).RequireAuthorization(p => p.RequireRole("Lecturer"));
         var periods = app.MapGroup("/api/v1/registration-periods").RequireAuthorization();
         periods.MapGet("", ListPeriods);
+        periods.MapGet("/manage", ManagePeriods).RequireAuthorization(p => p.RequireRole("Admin"));
+        periods.MapPost("/manage", CreateCalendarPeriod).RequireAuthorization(p => p.RequireRole("Admin"));
+        periods.MapPut("/manage/{id:guid}", UpdateCalendarPeriod).RequireAuthorization(p => p.RequireRole("Admin"));
         periods.MapPost("", CreatePeriod).RequireAuthorization(p => p.RequireRole("Admin"));
         periods.MapPatch("/{id:guid}/status", SetPeriodState).RequireAuthorization(p => p.RequireRole("Admin"));
         var registrations = app.MapGroup("/api/v1/topic-registrations").RequireAuthorization();

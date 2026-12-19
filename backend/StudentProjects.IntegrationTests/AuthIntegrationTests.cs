@@ -103,8 +103,8 @@ public sealed class AuthIntegrationTests
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
         var me = await client.GetAsync("/api/v1/auth/me");
         Assert.Equal(HttpStatusCode.OK, me.StatusCode);
-        var allowedSkeleton = await client.GetAsync("/api/v1/dashboard");
-        Assert.Equal(HttpStatusCode.NotImplemented, allowedSkeleton.StatusCode);
+        var allowedDashboard = await client.GetAsync("/api/v1/v08/dashboard");
+        Assert.Equal(HttpStatusCode.OK, allowedDashboard.StatusCode);
         var notAllowed = await client.GetAsync("/api/v1/users");
         Assert.Equal(HttpStatusCode.Forbidden, notAllowed.StatusCode);
         var logout = await client.PostAsync("/api/v1/auth/logout", null);

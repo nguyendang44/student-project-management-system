@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import ListSearch from '../components/ListSearch.vue'
+import { useListSearch } from '../composables/useListSearch'
+import { computed, nextTick, onMounted, onActivated, ref, watch } from 'vue'
 import ProjectMilestoneSummary from '../components/ProjectMilestoneSummary.vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
@@ -11,7 +13,7 @@ import { globalCapacityApi } from '../features/capacity/globalCapacity.api'
 import type { RegistrationPeriod, Topic } from '../features/topics/topics.types'
 import type { LecturerCapacityV06, LecturerRequestV06, ProjectV06, JointTopicDraft } from '../features/supervision/supervision.api'
 import type { ModuleId } from '../app/modules'
-const props = defineProps<{moduleId: ModuleId}>()
+const props = defineProps<{moduleId: ModuleId; embedded?: boolean}>()
 const auth = useAuthStore()
 const route = useRoute()
 const router = useRouter()
@@ -146,9 +148,15 @@ async function load() {
     }
     // Global capacity is independent of registration periods, even when all are closed.
     if (props.moduleId === 'capacity') {
-      capacities.value = await globalCapacityApi.list()
-      maxStudents.value = ownCapacity.value?.maxStudents ?? 1
-      adminCapacityEdits.value = Object.fromEntries(capacities.value.map(c => [c.lecturerUserId, c.maxStudents]))
+      const refreshed = await globalCapacityApi.list()
+      const previous = new Map(capacities.value.map(c => [c.lecturerUserId, c.maxStudents]))
+      const previousOwn = ownCapacity.value?.maxStudents, ownDraft = maxStudents.value
+      const adminDrafts = adminCapacityEdits.value
+      capacities.value = refreshed
+      maxStudents.value = previousOwn !== undefined && ownDraft !== previousOwn ? ownDraft : ownCapacity.value?.maxStudents ?? 1
+      adminCapacityEdits.value = Object.fromEntries(capacities.value.map(c => [c.lecturerUserId,
+        previous.has(c.lecturerUserId) && adminDrafts[c.lecturerUserId] !== undefined && adminDrafts[c.lecturerUserId] !== previous.get(c.lecturerUserId)
+          ? adminDrafts[c.lecturerUserId] : c.maxStudents]))
       return
     }
     periods.value = await periodsApi.list()
@@ -279,10 +287,13 @@ async function selectOffer(item: LecturerRequestV06) {
 }
 watch(() => props.moduleId, () => void load())
 watch(periodId, () => { if (props.moduleId === 'lecturerrequests') void load() })
-onMounted(() => void load())
+onMounted(() => { if (!props.embedded) void load() })
+onActivated(() => { if (props.embedded && !loading.value) void load() })
+
+const { listQuery, canSearch, filterList } = useListSearch(() => props.moduleId === 'projects')
 </script>
 <template>
-  <section class="intro"><span class="section-chip">Hướng dẫn · v0.6</span>
+  <section v-if="!embedded" class="intro"><span class="section-chip">Hướng dẫn · v0.6</span>
     <h2>{{moduleId === 'lecturerconfirmation' ? 'Xác nhận giảng viên' : moduleId === 'capacity' ? 'Sức chứa giảng viên' : moduleId === 'projects' ? 'Dự án của tôi' : 'Đăng ký đề tài & giảng viên hướng dẫn'}}</h2>
     <p>{{moduleId === 'lecturerconfirmation' ? 'Chọn một giảng viên đã đồng ý nhận bạn để xác nhận hướng dẫn chính thức.' : moduleId === 'projects' ? 'Project được tạo sau khi sinh viên chọn một giảng viên đã đồng ý hướng dẫn.' : 'Dữ liệu lấy từ API và SQL Server, được kiểm tra quyền tại Backend.'}}</p>
   </section>
@@ -344,11 +355,12 @@ onMounted(() => void load())
       <button class="action-primary" type="submit" :disabled="loading || !activePeriod || (!!fixedTopicLecturerId && (!fixedTopicLecturer || fixedTopicLecturer.remaining <= 0))">Gửi yêu cầu đến giảng viên</button>
     </form>
   </article>
-  <article v-if="moduleId === 'capacity'" class="panel users-panel">
-    <h3>Sức chứa tổng hợp của giảng viên qua tất cả các đợt</h3>
+  <article v-if="moduleId === 'capacity' && role !== 'Lecturer'" class="panel users-panel">
+    <h3>{{ role === 'Student' && embedded ? 'Danh sách giảng viên và số suất hướng dẫn' : 'Sức chứa giảng viên' }}</h3>
+    <ListSearch v-if="canSearch" v-model="listQuery" :items="capacities" label="Tìm kiếm giảng viên" />
     <div class="table-scroller"><table><thead><tr><th>Giảng viên</th><th>Chuyên môn</th><th>Đã nhận / Tối đa</th><th>Còn trống</th><th v-if="role === 'Student'">Thao tác</th><th v-if="role === 'Admin'">Chỉnh sức chứa</th></tr></thead><tbody>
       <tr v-if="!capacities.length"><td :colspan="role === 'Student' || role === 'Admin' ? 5 : 4" class="empty-cell">Chưa có dữ liệu sức chứa giảng viên.</td></tr>
-      <tr v-for="c in capacities" :key="c.lecturerUserId"><td>{{c.lecturerName}}</td><td>{{c.specialty || 'Chưa cập nhật'}}</td>
+      <tr v-for="c in filterList(capacities)" :key="c.lecturerUserId"><td>{{c.lecturerName}}</td><td>{{c.specialty || 'Chưa cập nhật'}}</td>
         <td>{{c.currentStudents}} / {{c.maxStudents}}</td><td>{{c.remaining}} · {{c.status}}</td>
         <td v-if="role === 'Student'"><button type="button" class="action-primary" :disabled="loading || c.remaining <= 0" @click="startLecturerRegistration(c)">Đăng ký hướng dẫn</button></td>
         <td v-if="role === 'Admin'">
@@ -360,22 +372,22 @@ onMounted(() => void load())
         </td></tr>
     </tbody></table></div>
   </article>
-  <article v-if="moduleId === 'lecturerconfirmation' && role === 'Student'" class="panel users-panel">
+  <article v-if="moduleId === 'lecturerconfirmation' && role === 'Student'" class="panel users-panel"><ListSearch v-if="canSearch" v-model="listQuery" :items="offeredRequests" label="Tìm kiếm lời mời hướng dẫn" />
     <h3>Giảng viên đã đồng ý nhận bạn</h3>
     <p>Chọn một người để xác nhận hướng dẫn chính thức. Chỉ khi bạn xác nhận, hệ thống mới khóa đề tài, tính một suất hướng dẫn và tạo Project. Lời đồng ý có thể hết chỗ nếu giảng viên nhận sinh viên khác trước.</p>
     <div class="table-scroller"><table><thead><tr><th>Giảng viên</th><th>Đề tài</th><th>Thao tác</th></tr></thead><tbody>
       <tr v-if="!offeredRequests.length"><td colspan="3" class="empty-cell">Chưa có giảng viên đồng ý nhận bạn.</td></tr>
-      <tr v-for="offer in offeredRequests" :key="offer.id" :id="'request-' + offer.id" :class="{ 'request-target-row': route.query.requestId === offer.id }">
+      <tr v-for="offer in filterList(offeredRequests)" :key="offer.id" :id="'request-' + offer.id" :class="{ 'request-target-row': route.query.requestId === offer.id }">
         <td>{{offer.lecturerName}}</td><td>{{offer.draftTitle || offer.topicTitle}}</td>
         <td><button type="button" class="action-primary" :disabled="loading" @click="selectOffer(offer)">Xác nhận giảng viên này</button></td>
       </tr>
     </tbody></table></div>
   </article>
   <article v-if="moduleId === 'lecturerrequests'" class="panel users-panel">
-    <h3>{{role === 'Lecturer' ? 'Yêu cầu gửi đến bạn' : 'Yêu cầu đăng ký giảng viên'}}</h3>
+    <h3>{{role === 'Lecturer' ? 'Yêu cầu gửi đến bạn' : 'Yêu cầu đăng ký giảng viên'}}</h3><ListSearch v-if="canSearch" v-model="listQuery" :items="requests" label="Tìm kiếm yêu cầu hướng dẫn" />
     <div class="table-scroller"><table><thead><tr><th>Đề tài</th><th>Sinh viên</th><th>Giảng viên</th><th>Đợt</th><th>Trạng thái</th><th>Thao tác</th></tr></thead><tbody>
       <tr v-if="!requests.length"><td colspan="6" class="empty-cell">Chưa có yêu cầu đăng ký hướng dẫn.</td></tr>
-      <tr v-for="r in requests" :key="r.id" :id="'request-' + r.id" :class="{ 'request-target-row': route.query.requestId === r.id }"><td>{{r.isCombined ? (r.draftTitle || r.topicTitle) : r.topicTitle}}
+      <tr v-for="r in filterList(requests)" :key="r.id" :id="'request-' + r.id" :class="{ 'request-target-row': route.query.requestId === r.id }"><td>{{r.isCombined ? (r.draftTitle || r.topicTitle) : r.topicTitle}}
           <details v-if="r.isCombined"><summary>Xem bản đề xuất sinh viên</summary>
             <p><strong>Đề tài gốc:</strong> {{r.topicTitle}}</p>
             <p><strong>Tên đề tài đề xuất:</strong> {{r.draftTitle}}</p>
@@ -397,13 +409,13 @@ onMounted(() => void load())
           type="button" :disabled="loading" @click="cancelJoint(r)">{{r.isCombined ? 'Hủy đề xuất' : 'Hủy yêu cầu'}}</button></td></tr>
     </tbody></table></div>
   </article>
-  <article v-if="moduleId === 'projects'" class="panel users-panel"><h3>Dự án đã được xác nhận</h3>
+  <article v-if="moduleId === 'projects'" class="panel users-panel"><h3>Dự án đã được xác nhận</h3><ListSearch v-if="canSearch" v-model="listQuery" :items="projects" label="Tìm kiếm dự án" />
     <div class="table-scroller"><table><thead><tr><th>Đề tài</th><th>Sinh viên</th><th>Giảng viên hướng dẫn</th><th>Đợt</th><th>Trạng thái</th></tr></thead><tbody>
       <tr v-if="!projects.length"><td colspan="5" class="empty-cell">Chưa có Project. Cần hoàn tất đăng ký đề tài và xác nhận giảng viên.</td></tr>
-      <tr v-for="p in projects" :key="p.id"><td>{{p.topicTitle}}</td><td>{{p.studentName}}</td><td>{{p.lecturerName}}</td><td>{{p.periodName}}</td><td>{{p.status}}</td></tr>
+      <tr v-for="p in filterList(projects)" :key="p.id"><td>{{p.topicTitle}}</td><td>{{p.studentName}}</td><td>{{p.lecturerName}}</td><td>{{p.periodName}}</td><td>{{p.status}}</td></tr>
     </tbody></table></div>
   </article>
-  <ProjectMilestoneSummary v-if="moduleId === 'projects'" />
+  <ProjectMilestoneSummary v-if="moduleId === 'projects'" :embedded="embedded" />
 </template>
 
 <style scoped>

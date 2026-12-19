@@ -9,12 +9,16 @@ using StudentProjects.Infrastructure.Persistence;
 
 namespace StudentProjects.Api.Endpoints;
 
-public static class UserManagementEndpoints
+public static partial class UserManagementEndpoints
 {
     public static void MapUserManagementEndpoints(this IEndpointRouteBuilder app)
     {
         var users = app.MapGroup("/api/v1/users").RequireAuthorization();
         // Server-side access control; the frontend menu is not a security boundary.
+        users.MapGet("/summary", Summary).RequireAuthorization(p => p.RequireRole("Admin"));
+        users.MapPost("/{id:guid}/password", ResetPassword).RequireAuthorization(p => p.RequireRole("Admin"));
+        users.MapGet("/import-template", ImportTemplate).RequireAuthorization(p => p.RequireRole("Admin"));
+        users.MapPost("/import", ImportStudents).RequireAuthorization(p => p.RequireRole("Admin")).DisableAntiforgery();
         users.MapGet("", List).RequireAuthorization(p => p.RequireRole("Admin"));
         users.MapGet("/{id:guid}", GetById).RequireAuthorization(p => p.RequireRole("Admin"));
         users.MapPost("", Create).RequireAuthorization(p => p.RequireRole("Admin"));
@@ -66,7 +70,7 @@ public static class UserManagementEndpoints
     // All predicates are applied to EF entity columns before DTO construction.
     // SQL Server cannot translate arbitrary member access on new UserListItem(...) in WHERE/ORDER BY.
     private static IQueryable<UserListItem> SelectUsers(StudentProjectsDbContext db,
-        Guid? userId = null, string? roleFilter = null, string? search = null)
+        Guid? userId = null, string? roleFilter = null, string? search = null, bool? isActive = null)
     {
         var query =
             from user in db.Users.AsNoTracking()
@@ -78,6 +82,7 @@ public static class UserManagementEndpoints
             where role.Name == "Student" || role.Name == "Lecturer"
             select new { user, role, student, lecturer };
 
+        if (isActive.HasValue) query = query.Where(x => x.user.IsActive == isActive.Value);
         if (userId.HasValue)
         {
             var id = userId.Value;
@@ -101,14 +106,14 @@ public static class UserManagementEndpoints
     }
 
     private static async Task<IResult> List(StudentProjectsDbContext db, string? role,
-        string? search, int? page, int? pageSize, CancellationToken ct)
+        string? search, bool? isActive, int? page, int? pageSize, CancellationToken ct)
     {
         if (!string.IsNullOrEmpty(role) && !IsManaged(role)) return Invalid("Role must be Student or Lecturer.");
         var currentPage = page ?? 1;
         var take = pageSize ?? 20;
         if (currentPage < 1 || currentPage > 1_000_000 || take < 1 || take > 100 || search?.Length > 200)
             return Invalid("Invalid paging or search query.");
-        var query = SelectUsers(db, roleFilter: role, search: search);
+        var query = SelectUsers(db, roleFilter: role, search: search, isActive: isActive);
         var count = await query.CountAsync(ct);
         var items = await query.Skip((currentPage - 1) * take).Take(take).ToListAsync(ct);
         return Results.Ok(new PagedUsersResponse(items, count, currentPage, take));

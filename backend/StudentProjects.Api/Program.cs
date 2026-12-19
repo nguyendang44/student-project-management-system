@@ -8,6 +8,8 @@ using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using StudentProjects.Api.Endpoints;
+using StudentProjects.Api.Operations;
+using StudentProjects.Api.Configuration;
 using StudentProjects.Api.Services;
 // V080_AUTOMATION_GUIDANCE
 using StudentProjects.Api.Security;
@@ -19,12 +21,26 @@ var builder = WebApplication.CreateBuilder(args);
 builder.WebHost.UseUrls("http://localhost:5103");
 builder.Services.AddOpenApi();
 builder.Services.AddInfrastructureSkeleton(builder.Configuration);
+builder.Services.AddDbContext<WeeklyReportsDbContext>(options =>
+    options.UseSqlServer(builder.Configuration.GetConnectionString("Default")));
 builder.Services.AddScoped<IPasswordHasher<User>, PasswordHasher<User>>();
 builder.Services.AddSingleton<TokenService>();
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-    options.AddPolicy("auth-login", http => RateLimitPartition.GetFixedWindowLimiter(
+    options.AddPolicy("analysis-start", http => RateLimitPartition.GetFixedWindowLimiter(
+    partitionKey: http.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+    factory: _ => new FixedWindowRateLimiterOptions
+    {
+        PermitLimit = 8, Window = TimeSpan.FromHours(1), QueueLimit = 0, AutoReplenishment = true
+    }));
+options.AddPolicy("word-comparison", http => RateLimitPartition.GetFixedWindowLimiter(
+        partitionKey: http.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? http.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        factory: _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = 120, Window = TimeSpan.FromHours(1), QueueLimit = 0, AutoReplenishment = true
+        }));
+options.AddPolicy("auth-login", http => RateLimitPartition.GetFixedWindowLimiter(
         partitionKey: http.Connection.RemoteIpAddress?.ToString() ?? "unknown",
         factory: _ => new FixedWindowRateLimiterOptions
         {
@@ -79,6 +95,41 @@ builder.Services.AddHttpClient<IGitHubPublicClient, GitHubPublicClient>(http =>
     http.BaseAddress = new Uri("https://api.github.com/");
     http.Timeout = TimeSpan.FromSeconds(10);
 }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+// V011_AI_CODE_ANALYSIS: public GitHub source snapshot, structured AI review, DB worker.
+builder.Services.AddHttpClient<GitHubSnapshotClient>(client =>
+{
+    client.BaseAddress = new Uri("https://api.github.com/");
+    client.Timeout = TimeSpan.FromSeconds(20);
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+builder.Services.AddHttpClient<AiCodeReviewClient>(client =>
+{
+    client.BaseAddress = new Uri("http://127.0.0.1:11434/");
+    client.Timeout = TimeSpan.FromMinutes(10);
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+builder.Services.AddHostedService<CodeAnalysisWorker>();
+// V011_GIT_PROGRESS: immutable GitHub compare SHAs, local Ollama and persisted worker results.
+builder.Services.AddHttpClient<GitHubProgressClient>(client =>
+{
+    client.BaseAddress = new Uri("https://api.github.com/");
+    client.Timeout = TimeSpan.FromSeconds(30);
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+builder.Services.AddHttpClient<AiGitProgressClient>(client =>
+{
+    client.BaseAddress = new Uri("http://127.0.0.1:11434/");
+    client.Timeout = TimeSpan.FromMinutes(10);
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddDbContext<OperationsDbContext>(options=>options.UseSqlServer(builder.Configuration.GetConnectionString("Default")));
+builder.Services.AddDbContext<SettingsDbContext>(options=>options.UseSqlServer(builder.Configuration.GetConnectionString("Default")));
+builder.Services.AddSingleton<OperationsStore>();
+builder.Services.AddSingleton<AutomationCoordinator>();
+builder.Services.AddSingleton<AuditSnapshotInterceptor>();
+builder.Services.AddDbContext<StudentProjectsDbContext>((services,options)=>options.AddInterceptors(services.GetRequiredService<AuditSnapshotInterceptor>()));
+builder.Services.AddScoped<GitProgressScheduleProcessor>();
+builder.Services.AddHostedService<GitProgressScheduleWorker>();
+builder.Services.AddHostedService<GitProgressWorker>();
+builder.Services.AddHostedService<MilestoneAutoAssessmentWorker>();
+
 builder.Services.AddSingleton<V08NotificationEngine>();
 builder.Services.AddHostedService<V08NotifierWorker>();
 var app = builder.Build();
@@ -92,6 +143,16 @@ if (string.IsNullOrWhiteSpace(startupKey) || Encoding.UTF8.GetByteCount(startupK
     string.IsNullOrWhiteSpace(app.Configuration["Jwt:Audience"]))
     throw new InvalidOperationException("Configure Jwt:Key (32+ bytes), Jwt:Issuer, Jwt:Audience via user-secrets or environment.");
 if (app.Environment.IsDevelopment()) app.MapOpenApi();
+app.Use(async (context,next)=>{
+ try{await next(context);}
+ catch(OperationCanceledException)when(context.RequestAborted.IsCancellationRequested){throw;}
+ catch(Exception ex){
+  var id=await context.RequestServices.GetRequiredService<OperationsStore>().Fault("http",ex,CancellationToken.None);
+  if(context.Response.HasStarted)throw;
+  context.Response.Clear();context.Response.StatusCode=500;
+  await context.Response.WriteAsJsonAsync(new{code="SYSTEM_ERROR",message="Có lỗi kỹ thuật khi xử lý yêu cầu. Vui lòng thử lại hoặc liên hệ quản trị viên.",traceId=id?.ToString()??context.TraceIdentifier});
+ }
+});
 app.UseRouting();
 app.UseRateLimiter();
 app.UseAuthentication();
@@ -102,8 +163,13 @@ app.MapGlobalLecturerCapacityEndpoints();
 app.MapProjectProgressV07Endpoints();
 app.MapV08Endpoints();
 app.MapGitHubV10Endpoints();
+app.MapCodeAnalysisV11Endpoints();
+app.MapGitProgressV11Endpoints();
+app.MapWeeklyReportsEndpoints();
 app.MapUserManagementEndpoints();
 app.MapSkeletonEndpoints();
+app.MapOperationsEndpoints();
+app.MapSystemSettingsEndpoints();
 app.MapTopicEndpoints();
 app.MapLecturerSupervisionEndpoints();
 await DevAdminSeeder.SeedAsync(app);

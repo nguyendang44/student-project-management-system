@@ -1,13 +1,16 @@
 import type { Role } from '../features/auth/auth.types'
 export type ModuleId =
   | 'dashboard'
+  | 'topicshub'
   | 'topics'
   | 'proposals'
   | 'topicregistrations'
+  | 'lecturershub'
   | 'lecturers'
   | 'capacity'
   | 'lecturerrequests'
   | 'lecturerconfirmation'
+  | 'projectshub'
   | 'projects'
   | 'milestones'
   | 'progress'
@@ -15,6 +18,7 @@ export type ModuleId =
   | 'evaluations'
   | 'github'
   | 'ai'
+  | 'gitprogress'
   | 'notifications'
   | 'guidance' // // V080_AUTOMATION_GUIDANCE
   | 'statistics'
@@ -36,6 +40,7 @@ export interface ModuleSpec {
   useCases: string[]
   columns: string[]
   endpoints: string[]
+  navigation?: boolean
 }
 export const modules: ModuleSpec[] = [
   { id: 'guidance', path: '/guidance', group: 'Dự án',
@@ -65,8 +70,13 @@ export const modules: ModuleSpec[] = [
       "GET /dashboard"
     ]
   },
+  { id: 'topicshub', path: '/topic-hub', group: 'Đề tài',
+    title: 'Đề tài và đăng ký', description: 'Tra cứu đề tài, theo dõi đăng ký và yêu cầu hướng dẫn trong cùng một trang',
+    roles: ['Student', 'Lecturer', 'Admin'], requirements: 'FR-06, FR-07', useCases: ['UC-05', 'UC-07'],
+    columns: [], endpoints: ['GET /topics', 'GET /topic-registrations'] },
   {
     "id": "topics",
+    "navigation": false,
     "path": "/topics",
     "group": "Đề tài",
     "title": "Danh sách đề tài",
@@ -96,9 +106,9 @@ export const modules: ModuleSpec[] = [
   {
     "id": "proposals",
     "path": "/topic-proposals",
-    "group": "Đề tài",
-    "title": "Đề xuất cũ",
-    "description": "Chỉ xem dữ liệu cũ. Đề xuất mới thực hiện trong Đăng ký đề tài & giảng viên hướng dẫn",
+    "group": "Lưu trữ",
+    "title": "Lịch sử đề xuất",
+    "description": "Tra cứu các đề xuất đã lưu, chỉ xem và giữ nguyên trạng thái gốc",
     "roles": [
       "Admin"
     ],
@@ -112,16 +122,15 @@ export const modules: ModuleSpec[] = [
       "Đề tài",
       "Người đề xuất",
       "Trạng thái",
-      "Phê duyệt"
+      "Thao tác"
     ],
     "endpoints": [
-      "GET /topic-proposals",
-      "POST /topic-proposals",
-      "POST /topic-proposals/{id}/approve"
+      "GET /v08/proposal-archive"
     ]
   },
   {
     "id": "topicregistrations",
+    "navigation": false,
     "path": "/topic-registrations",
     "group": "Đề tài",
     "title": "Đăng ký đề tài",
@@ -147,10 +156,15 @@ export const modules: ModuleSpec[] = [
       "POST /topic-registrations"
     ]
   },
+  { id: 'lecturershub', path: '/lecturer-hub', group: 'Đề tài',
+    title: 'Giảng viên và sức chứa', description: 'Danh sách giảng viên và giới hạn hướng dẫn trong cùng một trang',
+    roles: ['Student', 'Lecturer', 'Admin'], requirements: 'FR-04, FR-05', useCases: ['UC-04', 'UC-15'],
+    columns: [], endpoints: ['GET /lecturers', 'GET /lecturer-capacities/global'] },
   {
     "id": "lecturers",
+    "navigation": false,
     "path": "/lecturers",
-    "group": "Hướng dẫn",
+    "group": "Đề tài",
     "title": "Giảng viên",
     "description": "Tra cứu danh sách, chuyên môn và thông tin hướng dẫn",
     "roles": [
@@ -175,8 +189,9 @@ export const modules: ModuleSpec[] = [
   },
   {
     "id": "capacity",
+    "navigation": false,
     "path": "/lecturer-capacity",
-    "group": "Hướng dẫn",
+    "group": "Đề tài",
     "title": "Sức chứa giảng viên",
     "description": "Giới hạn hướng dẫn và số lượng sinh viên còn trống",
     "roles": [
@@ -203,8 +218,9 @@ export const modules: ModuleSpec[] = [
   },
   {
     "id": "lecturerrequests",
+    "navigation": false,
     "path": "/lecturer-requests",
-    "group": "Hướng dẫn",
+    "group": "Đề tài",
     "title": "Yêu cầu hướng dẫn",
     "description": "Đăng ký giảng viên; chấp nhận hoặc từ chối request",
     "roles": [
@@ -234,7 +250,7 @@ export const modules: ModuleSpec[] = [
   {
     "id": "lecturerconfirmation",
     "path": "/lecturer-confirmation",
-    "group": "Hướng dẫn",
+    "group": "Đề tài",
     "title": "Xác nhận giảng viên",
     "description": "Chọn giảng viên đã đồng ý hướng dẫn để xác nhận và tạo Project",
     "roles": ["Student"],
@@ -243,8 +259,13 @@ export const modules: ModuleSpec[] = [
     "columns": ["Giảng viên", "Đề tài", "Thao tác"],
     "endpoints": ["GET /lecturer-requests", "POST /lecturer-requests/{id}/select"]
   },
+  { id:'projectshub',path:'/project-hub',group:'Dự án',title:'Dự án và tiến độ',
+    description:'Quản lý dự án, Milestone và cập nhật tiến độ trong cùng một trang',
+    roles:['Student','Lecturer','Admin'],requirements:'FR-11, FR-12, FR-13',useCases:[],columns:[],
+    endpoints:['GET /projects','GET /v07/projects','GET /v07/projects/{id}/milestones'] },
   {
     "id": "projects",
+    "navigation": false,
     "path": "/projects",
     "group": "Dự án",
     "title": "Quản lý dự án",
@@ -272,6 +293,7 @@ export const modules: ModuleSpec[] = [
   },
   {
     "id": "milestones",
+    "navigation": false,
     "path": "/milestones",
     "group": "Dự án",
     "title": "Milestone",
@@ -299,6 +321,7 @@ export const modules: ModuleSpec[] = [
   },
   {
     "id": "progress",
+    "navigation": false,
     "path": "/progress",
     "group": "Dự án",
     "title": "Cập nhật tiến độ",
@@ -381,8 +404,9 @@ export const modules: ModuleSpec[] = [
   },
   {
     "id": "github",
+    "navigation": false,
     "path": "/repositories",
-    "group": "Tích hợp",
+    "group": "Dự án",
     "title": "GitHub repositories",
     "description": "Liên kết repository và thông tin commit/branch",
     "roles": [
@@ -412,9 +436,9 @@ export const modules: ModuleSpec[] = [
   {
     "id": "ai",
     "path": "/ai-analysis",
-    "group": "Tích hợp",
-    "title": "AI code analysis",
-    "description": "Báo cáo chất lượng code mang tính tham khảo",
+    "group": "Dự án",
+    "title": "GitHub và báo cáo",
+    "description": "Repository GitHub, phân tích AI và báo cáo tuần của đồ án",
     "roles": [
       "Student",
       "Lecturer",
@@ -434,6 +458,23 @@ export const modules: ModuleSpec[] = [
     "endpoints": [
       "GET /ai-analysis",
       "POST /ai-analysis"
+    ]
+  },
+  {
+    "id": "gitprogress",
+    "navigation": true,
+    "path": "/git-progress",
+    "group": "Dự án",
+    "title": "So sánh hai commit",
+    "description": "So sánh hai commit và tổng hợp công việc có bằng chứng từ Git diff",
+    "roles": ["Lecturer", "Admin"],
+    "requirements": "v0.11 Git Progress Analysis",
+    "useCases": [],
+    "columns": ["Dự án", "Commit cũ", "Commit mới", "Báo cáo"],
+    "endpoints": [
+      "POST /api/v1/v11/repositories/{id}/progress",
+      "GET /api/v1/v11/repositories/{id}/progress",
+      "GET /api/v1/v11/progress/{id}"
     ]
   },
   {
@@ -565,7 +606,7 @@ export const modules: ModuleSpec[] = [
     "id": "automation",
     "path": "/automation",
     "group": "Quản trị",
-    "title": "Automation",
+    "title": "Tác vụ tự động",
     "description": "Kiểm tra deadline và nhật ký tác vụ theo lịch",
     "roles": [
       "Admin"

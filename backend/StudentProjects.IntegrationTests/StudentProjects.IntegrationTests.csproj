@@ -16,4 +16,8 @@
   <ItemGroup>
     <ProjectReference Include="..\StudentProjects.Api\StudentProjects.Api.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <None Update="Fixtures\WordInputOutputReport.docx" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Fixtures\WordStructuredFunctions.docx" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

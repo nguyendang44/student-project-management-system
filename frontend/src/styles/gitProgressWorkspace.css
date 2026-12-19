@@ -1,0 +1,66 @@
+.git-progress-v11 { max-width:1560px; width:100%; min-width:0; margin:0 auto; gap:1.5rem; color:#24344a; }
+.git-progress-v11 > header p { color:#748196; line-height:1.7; max-width:1050px; margin:.7rem 0; }
+.git-progress-v11 h2 { font-size:clamp(1.4rem,2.4vw,1.9rem); letter-spacing:-.035em; }
+.git-progress-v11 .gp-eyebrow { color:#71829b; font-size:.72rem; font-weight:700; letter-spacing:.09em; }
+.git-progress-v11 a { color:#275bc1; text-decoration:none; }.git-progress-v11 a:hover { text-decoration:underline; }
+.git-progress-v11 .panel { min-width:0; padding:1.5rem; background:#fff; border:1px solid #e2e8f2; border-radius:17px; box-shadow:0 3px 14px #233e7010; }
+.git-progress-v11 .gp-controls { grid-template-columns:repeat(2,minmax(0,1fr)); gap:1.15rem 1.4rem; }
+.gp-form-title { grid-column:1 / -1; margin:0 0 .3rem; font-size:1.13rem; }
+.git-progress-v11 .gp-controls .gp-project { grid-column:1; }.git-progress-v11 .gp-controls .gp-repository { grid-column:2; }
+.git-progress-v11 .gp-controls label { font-weight:600; font-size:.9rem; gap:.55rem; }
+.git-progress-v11 .gp-controls input,.git-progress-v11 .gp-controls select,.gp-history-search input { min-width:0; box-sizing:border-box; min-height:46px; border:1px solid #d7dfeb; border-radius:9px; padding:.7rem .8rem; font:inherit; font-weight:400; background:#fff; color:#33445b; }
+.git-progress-v11 .gp-controls .gp-manual-toggle { font-weight:400; color:#63748a; }.git-progress-v11 .gp-manual-toggle input { min-height:0; accent-color:#2858c8; }
+.git-progress-v11 .gp-base { grid-column:1; }.git-progress-v11 .gp-head { grid-column:2; }
+.commit-meta { font-weight:400; color:#7c899b; font-size:.76rem; }
+.gp-selected-pair { grid-column:1 / -1; display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; margin:0; background:#eff4ff; border:1px solid #e2ebff; border-radius:9px; padding:.8rem 1rem; color:#3f5b86; font-size:.87rem; }
+.gp-selected-pair strong { color:#2454bb; font-family:ui-monospace,monospace; }.gp-selected-pair span { margin-left:auto; font-size:.76rem; color:#6b7d98; }
+.git-progress-v11 button { font:inherit; font-size:.87rem; font-weight:600; border-radius:9px; padding:.75rem 1rem; background:#2854bf; transition:background .15s,border-color .15s; }
+.git-progress-v11 button:hover:not(:disabled) { background:#2146a1; }.git-progress-v11 button.secondary { color:#45628c; background:#fff; border:1px solid #dce3ee; }
+.git-progress-v11 button.secondary:hover:not(:disabled) { background:#f2f6ff; }
+.git-progress-v11 .gp-analyze { grid-column:1; justify-self:start; min-width:200px; }.git-progress-v11 .gp-refresh { grid-column:2; justify-self:start; }
+.git-progress-v11 .gp-columns { grid-template-columns:minmax(240px,.75fr) minmax(0,2.5fr); gap:1.3rem; align-items:start; }
+.history h3 { margin:0 0 .65rem; display:flex; align-items:center; justify-content:space-between; gap:.5rem; font-size:1.02rem; }
+.gp-count { background:#edf3ff; color:#315db6; border-radius:30px; padding:.2rem .6rem; font-size:.75rem; }
+.history-intro { margin:0; line-height:1.6; }
+.gp-history-search { display:grid; gap:.5rem; font-size:.78rem; font-weight:600; margin:1.15rem 0; }
+.history-search-field { display:flex; align-items:center; min-width:0; position:relative; }
+.history-search-field > svg { position:absolute; left:.75rem; width:16px; height:16px; color:#70839e; pointer-events:none; }
+.gp-history-search input { width:100%; min-height:42px; font-size:.8rem; padding-left:2.15rem; }
+.git-progress-v11 .history-row { margin:0 0 .8rem; }
+.git-progress-v11 .history-item { display:grid; width:100%; box-sizing:border-box; text-align:left; background:#fff; color:#24344a; border:1px solid #e2e8f0; border-radius:11px; padding:.95rem; margin:0; font-weight:400; gap:.65rem; box-shadow:none; }
+.git-progress-v11 .history-item:hover:not(:disabled) { background:#f7f9fd; color:#24344a; border-color:#b8c9e4; }
+.git-progress-v11 .history-item.active,.git-progress-v11 .history-item.active:hover:not(:disabled) { background:#f0f5ff; color:#24344a; border-color:#9bb6ee; box-shadow:inset 3px 0 #416bd0; }
+.history-pair { display:flex; align-items:center; gap:.5rem; line-height:1.5; font-size:.83rem; font-weight:650; }
+.history-pair code { font:inherit; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; color:#293d5a; padding:0; background:transparent; }
+.history-arrow { color:#8192ac; font-weight:400; }
+.history-state { display:inline-flex; align-items:center; gap:.4rem; justify-self:start; border-radius:5px; padding:.18rem .45rem; font-size:.7rem; line-height:1.5; font-weight:500; color:#435f90; background:#eef3fc; }
+.history-state::before { content:''; width:5px; height:5px; border-radius:50%; background:currentColor; flex-shrink:0; }
+.history-state.completed { color:#256747; background:#ebf6ef; }.history-state.running,.history-state.pending { color:#355fb6; background:#e9f0ff; }.history-state.failed { color:#a63d4d; background:#fceef0; }.history-state.incomplete { color:#946016; background:#fff4df; }
+.history-item-footer { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.35rem .6rem; font-size:.67rem; line-height:1.5; color:#62718a; }
+.history-selected { color:#3a62b5; font-size:.65rem; font-weight:600; }
+.git-progress-v11 .remove-failed { display:flex; align-items:center; gap:.3rem; margin:.3rem 0 0 auto; background:transparent; color:#a4545f; border:0; font-size:.68rem; padding:.25rem .35rem; font-weight:500; }
+.remove-failed svg { width:13px; height:13px; flex-shrink:0; }.git-progress-v11 .remove-failed:hover:not(:disabled) { background:#fff1f1; color:#913546; }
+.gp-result-heading { display:flex; gap:.7rem 1rem; align-items:center; flex-wrap:wrap; }.gp-result-heading > div { flex:1; min-width:190px; }.gp-result-heading h3 { margin:.45rem 0; font-size:1.25rem; font-family:ui-monospace,monospace; }.gp-result-heading p { margin:.4rem 0; font-size:.75rem; }
+.gp-status,.gp-verification-badge { display:inline-block; border-radius:30px; padding:.35rem .7rem; font-size:.75rem; font-weight:600; background:#e9f7ef; color:#22764f; line-height:1.5; }
+.gp-status.warning { color:#9b6619; background:#fff3db; }.gp-status.running { background:#eaf0ff; color:#2e5ac4; }
+.gp-pair-notice { background:#f1f5ff; color:#5b7095; padding:.75rem 1rem; border-radius:9px; font-size:.8rem; line-height:1.6; }
+.gp-fetch-time { text-align:right; font-size:.72rem; }
+.git-progress-v11 .metrics { gap:.7rem; margin:1rem 0; }.git-progress-v11 .metrics div { border-radius:11px; background:#f6f8fc; padding:1rem; gap:.4rem; }.metrics b { font-size:1.45rem; }.metrics div:nth-child(3) b { color:#228363; }.metrics div:nth-child(4) b { color:#bb6570; }.metrics small { font-size:.76rem; }
+.gp-scope-summary { color:#64748b; font-size:.82rem; line-height:1.7; }
+.git-progress-v11 .gp-ai-diagnostics { background:#fafbfe; border:1px solid #e2e8f2; border-radius:11px; padding:1rem; margin:1rem 0; line-height:1.7; overflow-wrap:anywhere; }.gp-ai-diagnostics > summary { color:#4e6382; font-size:.86rem; }
+.gp-original-summary { font-size:.83rem; margin:.7rem 0; }.gp-original-summary > summary { font-weight:500; }
+.gp-work-report > summary { font-weight:700; font-size:1rem; cursor:pointer; padding:.5rem 0; }.gp-work-report > h4 { font-size:1rem; line-height:1.6; }
+.git-progress-v11 .feature-report-card { padding:0; border-color:#e1e7f1; border-radius:11px; margin:.8rem 0; }
+.gp-feature-disclosure > summary { display:flex; flex-wrap:wrap; gap:.65rem 1rem; align-items:center; cursor:pointer; padding:1rem; list-style:none; }.gp-feature-disclosure > summary::-webkit-details-marker { display:none; }
+.gp-feature-disclosure > summary::before { content:'›'; color:#6882ae; font-size:1.5rem; }.gp-feature-disclosure[open] > summary::before { transform:rotate(90deg); }
+.git-progress-v11 .feature-report-title { margin:0; font-size:.95rem; flex:1; min-width:150px; font-weight:650; line-height:1.6; }
+.gp-evidence-toggle { width:100%; margin-left:1.5rem; color:#365eab; font-size:.76rem; }
+.gp-feature-body { padding:0 1.15rem 1rem; border-top:1px solid #eef1f6; line-height:1.7; font-size:.88rem; overflow-wrap:anywhere; }
+.gp-verification-badge.yellow { color:#976618; background:#fff3d9; }.gp-verification-badge.red { color:#b04853; background:#ffedf0; }
+.verification-review-section > article { padding:1rem !important; }
+.git-progress-v11 pre { font-size:.78rem; max-width:100%; }.git-progress-v11 .file-line { overflow-wrap:anywhere; }
+.gp-empty { text-align:center; color:#7d8ba0; padding:3rem 1rem; line-height:1.7; }
+.git-progress-v11 .alert { border-radius:10px; padding:.85rem 1rem; font-size:.86rem; line-height:1.7; background:#eff5ff; border:1px solid #e1eafb; }.git-progress-v11 .alert.err { background:#fff1f2; border-color:#f5d6da; }
+.git-progress-v11 button:focus-visible,.git-progress-v11 input:focus-visible,.git-progress-v11 select:focus-visible,.git-progress-v11 summary:focus-visible,.git-progress-v11 a:focus-visible { outline:3px solid #9cb9f5; outline-offset:3px; }
+@media(max-width:1050px) { .git-progress-v11 .gp-columns { grid-template-columns:1fr; }.history { max-height:440px; overflow:auto; } }
+@media(max-width:600px) { .git-progress-v11 .panel { padding:1rem; border-radius:13px; }.git-progress-v11 .gp-controls { grid-template-columns:minmax(0,1fr); }.git-progress-v11 .gp-controls .gp-project,.git-progress-v11 .gp-controls .gp-repository,.git-progress-v11 .gp-base,.git-progress-v11 .gp-head,.git-progress-v11 .gp-analyze,.git-progress-v11 .gp-refresh { grid-column:1; }.git-progress-v11 .gp-analyze,.git-progress-v11 .gp-refresh { justify-self:stretch; min-width:0; }.gp-selected-pair span { width:100%; margin:0; }.git-progress-v11 .metrics { grid-template-columns:repeat(2,minmax(0,1fr)); }.gp-result-heading > div { min-width:0; flex-basis:100%; }.gp-verification-badge { font-size:.7rem; }.gp-feature-disclosure > summary { padding:.85rem; }.gp-feature-body { padding:0 .85rem .85rem; } }

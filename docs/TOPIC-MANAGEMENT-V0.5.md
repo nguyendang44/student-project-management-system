@@ -25,18 +25,11 @@ Source of truth: week 1 FR-06, FR-07 and week 2 UC-05 to UC-10, UC-41.
 `Topics`, `TopicStateHistories`, `TopicRegistrations`, `RegistrationPeriods`.
 The existing Users/Roles/Students/Lecturers/AuditEntries remain unchanged.
 
-### Installation on existing Windows project v0.4
-1. Backup database + repository, stop Backend before file copy/build.
-2. Copy *contents* of patch into `C:\Users\dawn\student-project-management-system` (leave existing migrations intact).
-3. Run `powershell -ExecutionPolicy Bypass -File .\scripts\prepare-topics-v05.ps1` from project root.
-4. Check that script prints `Build OK. Preview verified: 4 tables. No database changes have been made.`. Inspect `topics-v05-preview.sql`.
-5. Only after DB backup and SQL inspection:
-   `dotnet ef database update --project .\backend\StudentProjects.Infrastructure --startup-project .\backend\StudentProjects.Api --context StudentProjectsDbContext`
-6. `dotnet test .\backend\StudentProjects.IntegrationTests\StudentProjects.IntegrationTests.csproj`
-7. Start API: `dotnet run --project .\backend\StudentProjects.Api`.
-8. Start frontend from `frontend`: `npm install` (only if needed), `npm run dev`.
+### Current installation
 
-**Do not** rerun setup-auth, recreate Users/Roles, delete SQL Server database or rename migrations. Script `prepare-topics-v05.ps1` creates a migration in the user's project and preserves EF-generated Designer/ModelSnapshot.
+Database installation is now consolidated in `database/StudentProjectsFull.sql`. For a new/empty database, execute that single file once and point `ConnectionStrings:Default` at it. No old per-version SQL, preview-generation helper or stage migration command is needed.
+
+An existing database and its rows are retained. The consolidated SQL refuses to recreate an existing schema. See [database/README.md](../database/README.md).
 
 ## Real SQL Server smoke test
 1. Admin creates period starting yesterday, ending tomorrow, open=true.
@@ -46,5 +39,6 @@ The existing Users/Roles/Students/Lecturers/AuditEntries remain unchanged.
 5. Verify student cannot see another student's draft or modify their topic. Verify Admin cannot approve on Lecturer endpoint.
 6. Refresh pages; ensure persistent rows and zero HTTP 500.
 
-## Notes for subsequent migrations
-The initial snapshots of this project included excluded draft tables. This v0.5 migration uses an EF-generated designer and snapshot plus a scoped hand-reviewed Up/Down replacement. Do not scaffold a second `TopicManagementV05` migration after running the script. Later migrations must build from the v0.5 snapshot.
+## EF baseline
+
+The historical EF migration files remain in source for compatibility with the existing model/history. They are not the installation procedure. The complete SQL records those five baseline IDs after creating the corresponding complete schema; it does not require replaying the historical stages.

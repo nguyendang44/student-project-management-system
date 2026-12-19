@@ -18,7 +18,7 @@ public static class DevAdminSeeder
         var db = scope.ServiceProvider.GetRequiredService<StudentProjectsDbContext>();
         if (await db.Users.AnyAsync(x => x.Email == email)) return; // never overwrite an existing password
         if (!await db.Roles.AnyAsync(x => x.Id == RoleIds.Admin))
-            throw new InvalidOperationException("Apply EF Core migrations first: dotnet ef database update.");
+            throw new InvalidOperationException("Required database roles are missing. See database/README.md for the single SQL installation procedure; do not recreate an existing database.");
         var user = new User
         {
             Email = email, FullName = "Local Admin", RoleId = RoleIds.Admin, IsActive = true

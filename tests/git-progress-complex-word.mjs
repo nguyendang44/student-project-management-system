@@ -1,0 +1,56 @@
+import fs from 'node:fs';
+import assert from 'node:assert/strict';
+import {pathToFileURL} from 'node:url';
+import ts from '../frontend/node_modules/typescript/lib/typescript.js';
+import {parse,compileScript} from '../frontend/node_modules/@vue/compiler-sfc/dist/compiler-sfc.esm-browser.js';
+import {createSSRApp,h} from '../frontend/node_modules/vue/index.mjs';
+import {renderToString} from '../frontend/node_modules/@vue/server-renderer/dist/server-renderer.esm-bundler.js';
+const root='frontend/src/';
+const vueUrl=pathToFileURL(process.cwd()+'/frontend/node_modules/vue/index.mjs').href;
+const url=s=>'data:text/javascript;base64,'+Buffer.from(s).toString('base64');
+const transpile=s=>ts.transpileModule(s,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText.replace(/from ["']vue["']/g,`from '${vueUrl}'`);
+const helperUrl=url(transpile(fs.readFileSync(root+'features/gitProgress/gitProgress.wordComparison.ts','utf8')));
+const {compareWordInBatches}=await import(helperUrl);
+const claims=Array.from({length:9},(_,i)=>({id:i+1,text:'Thêm chức năng '+(i+1),section:'GitHub',location:'Bảng 1 · dòng '+(i+1)}));
+const reply=batch=>({items:batch.map(c=>({id:c.id,claim:c.text,status:c.id%3===0?'missing':c.id%3===1?'full':'partial',evidence:c.id%3===0?[]:[{id:1,title:'Git',file:'backend/Endpoints.cs',evidence:'+db.Repositories.Add(link);'}]}))});
+const calls=[],progress=[];
+const success=await compareWordInBatches(claims,async batch=>{calls.push(batch.length);return reply(batch)},new AbortController().signal,n=>progress.push(n));
+assert.deepEqual(calls,[4,4,1]);assert.deepEqual(progress,[0,4,8,9]);assert.equal(success.score,50);assert.equal(success.items.length,9);assert.equal(success.items[0].location,claims[0].location);
+console.log('PASS batching, progress, all selected items and final denominator');
+let requestCount=0;const controller=new AbortController();
+await assert.rejects(compareWordInBatches(claims,async batch=>{requestCount++;return reply(batch)},controller.signal,n=>{if(n===4)controller.abort()}));assert.equal(requestCount,1);
+let returned=false;
+await assert.rejects(async()=>{await compareWordInBatches(claims,async batch=>({items:reply(batch).items.slice(1)}),new AbortController().signal,()=>{});returned=true});assert.equal(returned,false);
+for(const bad of [[claims[0],claims[0]],[{...claims[0],text:'x'.repeat(2001)}]])await assert.rejects(compareWordInBatches(bad,async batch=>reply(batch),new AbortController().signal,()=>{}));
+for(const change of [{id:999},{claim:'Nội dung khác'}]) await assert.rejects(compareWordInBatches([claims[0]],async batch=>({items:[{...reply(batch).items[0],...change}]}),new AbortController().signal,()=>{}));
+console.log('PASS cancellation and invalid, incomplete or foreign results do not produce a final score');
+const resultDescriptor=parse(fs.readFileSync(root+'components/WordComparisonResultView.vue','utf8')).descriptor;
+const resultUrl=url(transpile(compileScript(resultDescriptor,{id:'word-result',inlineTemplate:true}).content));
+const actualSource=fs.readFileSync(root+'components/GitProgressWordComparison.vue','utf8');
+const report={id:'run',status:'COMPLETED',baseSha:'abcd1234',headSha:'efab5678'};
+const fixture={...claims[0],kind:'work',suggested:true,checked:true};
+async function render(phase,{withResult=false,unsafe=false,withDetails=false}={}){
+ let source=actualSource.replace(/import \{ gitProgressApi,[\s\S]*?from '\.\.\/features\/gitProgress\/gitProgress.api'/,"const gitProgressApi = {} as any");
+ const items=[{...fixture,text:unsafe?'<script>owned</script>':fixture.text},{...fixture,id:2,text:'Sẽ thêm xuất PDF',kind:'plan',suggested:false,checked:false}];
+ const detailResult=withDetails?{...success,items:[{...success.items[0],status:'partial',coveragePercent:80,reason:'Đúng 80% vẫn tính 0,5',details:[{id:1,sourceId:1,sourceText:fixture.text,claim:fixture.text,status:'full',reason:'Có dòng xử lý đúng thao tác',evidence:success.items[0].evidence},{id:2,sourceId:1,sourceText:fixture.text,claim:'Thiếu kiểm tra quyền',status:'missing',reason:'Chưa có dòng Git tương ứng',evidence:[]}]}]}:success;
+ const inject=`\nautomatic.value=${JSON.stringify({document:{items,warnings:['Chưa đọc nội dung ảnh'],tables:1,paragraphs:3,characters:123,images:1,splitBlocks:0},functions:[{id:1,title:'Liên kết GitHub',sourceIds:[1]}],readItems:2,workItems:1,planItems:1,contextItems:0})};phase.value='${phase}';completed.value=4;total.value=9;`+(withResult?`result.value=${JSON.stringify(detailResult)};error.value='Lượt mới chưa hoàn tất';`:'');
+ source=source.replace('</script>',inject.replaceAll('</script', '<\\/script')+'\n</script>');
+ const {descriptor}=parse(source);const compiled=compileScript(descriptor,{id:'complex-word',inlineTemplate:true});
+ const js=transpile(compiled.content).replace(/import \{ wordComparisonHistoryApi \} from ["']\.\.\/features\/integration\/wordComparisonHistory.api["'];?/, 'const wordComparisonHistoryApi = {};').replace(/from ["']\.\/WordComparisonResultView.vue["']/g, `from '${resultUrl}'`).replace(/from ["']\.\.\/features\/gitProgress\/gitProgress.wordComparison["']/g,`from '${helperUrl}'`);
+ const component=(await import(url(js))).default;return renderToString(createSSRApp({render:()=>h(component,{report})}));
+}
+const ready=await render('idle');assert.ok(ready.includes('10 MB')&&ready.includes('Đối chiếu toàn bộ Word với Git'));
+assert.ok(!ready.includes('nâng cao')&&!ready.includes('Đọc và xem trước')&&!ready.includes('checkbox'));
+assert.ok(ready.includes('Liên kết GitHub')&&ready.includes('Bảng 1 · dòng 1')&&ready.includes('Chưa đọc nội dung ảnh'));
+assert.ok((await render('identifying')).includes('Bước 1/2'));
+const checking=await render('comparing');assert.ok(checking.includes('Đang đối chiếu 4/9 nhóm công việc')&&checking.includes('Dừng đối chiếu'));assert.ok(!checking.includes('Tỷ lệ có bằng chứng'));
+const failed=await render('failed',{withResult:true});assert.ok(failed.includes('Kết quả lượt trước được giữ lại')&&failed.includes('Kết quả lượt đối chiếu trước'));
+assert.ok((await render('cancelled')).includes('Đã dừng. Chưa tính tỷ lệ mới.'));
+const escaped=await render('idle',{unsafe:true});assert.ok(!escaped.includes('<script>owned</script>')&&escaped.includes('&lt;script&gt;'));
+console.log('PASS actual Word Vue form: functions, no manual panel, original sources, warnings, progress, cancellation, old results and escaping');
+
+const detailed=await render('done',{withResult:true,withDetails:true});
+assert.ok(detailed.includes('Mức hỗ trợ chi tiết (kết quả cũ): 80%')&&detailed.includes('Đúng 80% vẫn tính 0,5'));
+assert.ok(detailed.includes('Ý chưa có bằng chứng')&&detailed.includes('Chưa có dòng Git tương ứng'));
+assert.doesNotMatch(detailed, /<details\b(?=[^>]*\bopen\b)(?=[^>]*\bclass="word-breakdown")[^>]*>/);
+console.log('PASS old history retains details behind a closed panel; threshold text remains explicit')

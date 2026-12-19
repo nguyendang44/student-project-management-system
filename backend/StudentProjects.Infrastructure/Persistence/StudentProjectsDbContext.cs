@@ -5,7 +5,7 @@ namespace StudentProjects.Infrastructure.Persistence;
 
 /// <summary>
 /// Week 3 relational model plus functional Users/Roles authentication schema.
-/// No automatic migrations run on startup; apply using dotnet ef database update.
+/// No automatic migrations run on startup. Fresh installations use database/StudentProjectsFull.sql once.
 /// Business invariants spanning multiple rows still require transactional application logic.
 /// </summary>
 public sealed class StudentProjectsDbContext(DbContextOptions<StudentProjectsDbContext> options) : DbContext(options)
@@ -27,6 +27,16 @@ public sealed class StudentProjectsDbContext(DbContextOptions<StudentProjectsDbC
     public DbSet<ProjectEvaluation> ProjectEvaluations => Set<ProjectEvaluation>();
     public DbSet<RepositoryLink> Repositories => Set<RepositoryLink>();
     public DbSet<CodeAnalysisReport> CodeAnalysisReports => Set<CodeAnalysisReport>();
+    public DbSet<CodeAnalysisRun> CodeAnalysisRuns => Set<CodeAnalysisRun>();
+    public DbSet<GitProgressSchedule> GitProgressSchedules => Set<GitProgressSchedule>();
+    public DbSet<GitProgressRun> GitProgressRuns => Set<GitProgressRun>();
+    public DbSet<MilestoneCriterion> MilestoneCriteria => Set<MilestoneCriterion>();
+    public DbSet<MilestoneCriterionComment> MilestoneCriterionComments => Set<MilestoneCriterionComment>();
+    public DbSet<MilestoneCriterionAssessment> MilestoneCriterionAssessments => Set<MilestoneCriterionAssessment>();
+    public DbSet<CodeAnalysisFinding> CodeAnalysisFindings => Set<CodeAnalysisFinding>();
+    public DbSet<CodeAnalysisReview> CodeAnalysisReviews => Set<CodeAnalysisReview>();
+
+
     public DbSet<Notification> Notifications => Set<Notification>();
     public DbSet<GuidanceSession> GuidanceSessions => Set<GuidanceSession>(); // // V080_AUTOMATION_GUIDANCE
     public DbSet<AutomationRun> AutomationRuns => Set<AutomationRun>();
@@ -207,6 +217,8 @@ public sealed class StudentProjectsDbContext(DbContextOptions<StudentProjectsDbC
 
         modelBuilder.Entity<ProjectEvaluation>(e =>
         {
+            e.HasOne<MilestoneSubmission>().WithMany().HasForeignKey(x => x.SubmissionId).OnDelete(DeleteBehavior.NoAction);
+            e.HasIndex(x => x.SubmissionId);
             e.Property(x => x.Feedback).HasMaxLength(4000);
             e.HasOne<Project>().WithMany().HasForeignKey(x => x.ProjectId).OnDelete(onDelete);
             e.HasOne<User>().WithMany().HasForeignKey(x => x.LecturerUserId).OnDelete(onDelete);
@@ -220,6 +232,80 @@ public sealed class StudentProjectsDbContext(DbContextOptions<StudentProjectsDbC
             e.Property(x => x.DefaultBranch).HasMaxLength(200);
             e.HasOne<Project>().WithMany().HasForeignKey(x => x.ProjectId).OnDelete(onDelete);
             e.HasIndex(x => x.ProjectId);
+        });
+
+                // V011_AI_CODE_ANALYSIS: new tables; keep v0.10 entities and migrations intact.
+        modelBuilder.Entity<CodeAnalysisRun>(e =>
+        {
+            e.Property(x => x.Branch).HasMaxLength(200).IsRequired();
+            e.Property(x => x.CommitSha).HasMaxLength(40).IsRequired();
+            e.Property(x => x.Scope).HasMaxLength(30).IsRequired();
+            e.Property(x => x.ModelName).HasMaxLength(100).IsRequired();
+            e.Property(x => x.Status).HasMaxLength(24).IsRequired();
+            e.Property(x => x.Summary).HasMaxLength(4000);
+            e.Property(x => x.DevelopmentWork).HasMaxLength(4000);
+            e.Property(x => x.ErrorMessage).HasMaxLength(1000);
+            e.HasOne<Project>().WithMany().HasForeignKey(x => x.ProjectId).OnDelete(DeleteBehavior.NoAction);
+            e.HasOne<RepositoryLink>().WithMany().HasForeignKey(x => x.RepositoryLinkId).OnDelete(DeleteBehavior.NoAction);
+            e.HasOne<User>().WithMany().HasForeignKey(x => x.RequestedByUserId).OnDelete(DeleteBehavior.NoAction);
+            e.HasIndex(x => new { x.RepositoryLinkId, x.CommitSha, x.Scope, x.ModelName }).IsUnique();
+            e.HasIndex(x => new { x.ProjectId, x.CreatedAt });
+        });
+        // V011_GIT_PROGRESS: separate table; CodeAnalysisRuns and prior migrations unchanged.
+        modelBuilder.Entity<GitProgressSchedule>(e =>
+        {
+            e.Property(x => x.Mode).HasMaxLength(8).IsRequired();
+            e.Property(x => x.LastOutcome).HasMaxLength(24).IsRequired();
+            e.Property(x => x.Status).HasMaxLength(24).IsRequired();
+            e.Property(x => x.BaseSha).HasMaxLength(40).IsRequired();
+            e.Property(x => x.HeadSha).HasMaxLength(40).IsRequired();
+            e.Property(x => x.Branch).HasMaxLength(200).IsRequired();
+            e.Property(x => x.Message).HasMaxLength(1000).IsRequired();
+            e.Property(x => x.ConcurrencyStamp).IsConcurrencyToken();
+            e.HasOne<Project>().WithMany().HasForeignKey(x => x.ProjectId).OnDelete(onDelete);
+            e.HasOne<RepositoryLink>().WithMany().HasForeignKey(x => x.RepositoryLinkId).OnDelete(onDelete);
+            e.HasOne<User>().WithMany().HasForeignKey(x => x.RequestedByUserId).OnDelete(onDelete);
+            e.HasOne<GitProgressRun>().WithMany().HasForeignKey(x => x.SourceRunId).OnDelete(onDelete);
+            e.HasOne<GitProgressRun>().WithMany().HasForeignKey(x => x.GitProgressRunId).OnDelete(onDelete);
+            e.HasIndex(x => new { x.Status, x.ScheduledAt });
+            e.HasIndex(x => new { x.ProjectId, x.RepositoryLinkId, x.Mode }).IsUnique()
+                .HasFilter("[Status] IN ('PENDING','DISPATCHING','QUEUED')");
+            e.HasIndex(x => new { x.ProjectId, x.CreatedAt });
+        });
+        modelBuilder.Entity<GitProgressRun>(e =>
+        {
+            e.Property(x => x.BaseSha).HasMaxLength(40).IsRequired();
+            e.Property(x => x.HeadSha).HasMaxLength(40).IsRequired();
+            e.Property(x => x.ModelName).HasMaxLength(100).IsRequired();
+            e.Property(x => x.Status).HasMaxLength(24).IsRequired();
+            e.Property(x => x.Summary).HasMaxLength(4000);
+            e.Property(x => x.ErrorMessage).HasMaxLength(1000);
+            e.Property(x => x.FilesJson).HasColumnType("nvarchar(max)").IsRequired();
+            e.Property(x => x.EvidenceJson).HasColumnType("nvarchar(max)").IsRequired();
+            e.HasOne<Project>().WithMany().HasForeignKey(x => x.ProjectId).OnDelete(DeleteBehavior.NoAction);
+            e.HasOne<RepositoryLink>().WithMany().HasForeignKey(x => x.RepositoryLinkId).OnDelete(DeleteBehavior.NoAction);
+            e.HasOne<User>().WithMany().HasForeignKey(x => x.RequestedByUserId).OnDelete(DeleteBehavior.NoAction);
+            e.HasIndex(x => new { x.RepositoryLinkId, x.BaseSha, x.HeadSha, x.ModelName }).IsUnique();
+            e.HasIndex(x => new { x.ProjectId, x.CreatedAt });
+        });
+        modelBuilder.Entity<CodeAnalysisFinding>(e =>
+        {
+            e.Property(x => x.Category).HasMaxLength(40).IsRequired();
+            e.Property(x => x.Severity).HasMaxLength(16).IsRequired();
+            e.Property(x => x.FilePath).HasMaxLength(1000).IsRequired();
+            e.Property(x => x.Evidence).HasMaxLength(400).IsRequired();
+            e.Property(x => x.Explanation).HasMaxLength(3000).IsRequired();
+            e.Property(x => x.Recommendation).HasMaxLength(3000).IsRequired();
+            e.Property(x => x.Fingerprint).HasMaxLength(64).IsRequired();
+            e.HasOne<CodeAnalysisRun>().WithMany().HasForeignKey(x => x.RunId).OnDelete(DeleteBehavior.Cascade);
+            e.HasIndex(x => new { x.RunId, x.Fingerprint });
+        });
+        modelBuilder.Entity<CodeAnalysisReview>(e =>
+        {
+            e.Property(x => x.Comment).HasMaxLength(2000).IsRequired();
+            e.HasOne<CodeAnalysisRun>().WithMany().HasForeignKey(x => x.RunId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne<User>().WithMany().HasForeignKey(x => x.LecturerUserId).OnDelete(DeleteBehavior.NoAction);
+            e.HasIndex(x => new { x.RunId, x.CreatedAt });
         });
 
         modelBuilder.Entity<CodeAnalysisReport>(e =>
@@ -243,6 +329,13 @@ public sealed class StudentProjectsDbContext(DbContextOptions<StudentProjectsDbC
 
         modelBuilder.Entity<GuidanceSession>(e =>
         {
+            e.Property(x => x.Title).HasMaxLength(200).IsRequired();
+            e.Property(x => x.Questions).HasMaxLength(4000).IsRequired();
+            e.Property(x => x.ReviewStatus).HasMaxLength(24).IsRequired();
+            e.Property(x => x.UpdatedAt).IsConcurrencyToken();
+            e.HasOne<Milestone>().WithMany().HasForeignKey(x => x.MilestoneId).OnDelete(onDelete);
+            e.HasOne<GitProgressRun>().WithMany().HasForeignKey(x => x.GitProgressRunId).OnDelete(onDelete);
+            e.HasOne<MilestoneCriterion>().WithMany().HasForeignKey(x => x.NextCriterionId).OnDelete(onDelete);
             e.Property(x => x.Summary).HasMaxLength(4000).IsRequired();
             e.Property(x => x.Feedback).HasMaxLength(4000).IsRequired();
             e.Property(x => x.NextActions).HasMaxLength(4000).IsRequired();
@@ -289,6 +382,15 @@ public sealed class StudentProjectsDbContext(DbContextOptions<StudentProjectsDbC
         modelBuilder.Entity<LecturerRequest>().ToTable(t => t.ExcludeFromMigrations());
         modelBuilder.Entity<Project>().ToTable(t => t.ExcludeFromMigrations());
         modelBuilder.Entity<Milestone>().ToTable(t => t.ExcludeFromMigrations());
+        modelBuilder.Entity<MilestoneCriterion>().ToTable("MilestoneCriteria", t => t.ExcludeFromMigrations());
+        modelBuilder.Entity<MilestoneCriterionComment>(e => {
+            e.ToTable("MilestoneCriterionComments", t => t.ExcludeFromMigrations());
+            e.Property(x => x.ActorName).HasMaxLength(200);
+            e.Property(x => x.Text).HasMaxLength(1000);
+            e.HasIndex(x => new { x.CriterionId, x.CreatedAt });
+            e.HasOne<MilestoneCriterion>().WithMany().HasForeignKey(x => x.CriterionId).OnDelete(DeleteBehavior.NoAction);
+        });
+        modelBuilder.Entity<MilestoneCriterionAssessment>().ToTable("MilestoneCriterionAssessments", t => t.ExcludeFromMigrations());
         modelBuilder.Entity<ProgressUpdate>().ToTable(t => t.ExcludeFromMigrations());
         modelBuilder.Entity<MilestoneSubmission>().ToTable(t => t.ExcludeFromMigrations());
         modelBuilder.Entity<ProjectEvaluation>().ToTable(t => t.ExcludeFromMigrations());
